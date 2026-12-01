@@ -54,8 +54,15 @@
     button.secondary { background: #1e293b; border: 1px solid #334155; }
     pre {
       margin: 0; background: #050a14; border: 1px solid var(--border);
-      border-radius: 10px; padding: 12px; font-size: 11px; line-height: 1.5;
-      color: var(--cyan); overflow-x: auto; max-height: 280px; white-space: pre-wrap;
+      border-radius: 10px; padding: 18px;
+      color: var(--cyan);
+      font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      min-height: 420px; max-height: min(65vh, 720px);
+      overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap;
+    }
+    @media (max-width: 640px) {
+      body { padding: 16px; }
+      pre { min-height: 320px; max-height: 60vh; padding: 14px; font-size: 12px; }
     }
     .pill {
       display: inline-block; padding: 3px 8px; border-radius: 999px;

@@ -31,6 +31,7 @@ import com.example.quan_ly_ticket.data.model.ValidationLogItem
 import com.example.quan_ly_ticket.data.model.ValidationStats
 import com.example.quan_ly_ticket.ui.components.EventCardSkeleton
 import com.example.quan_ly_ticket.ui.components.GlassCard
+import com.example.quan_ly_ticket.ui.components.LogoutConfirmationDialog
 import com.example.quan_ly_ticket.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -55,6 +56,7 @@ fun StaffDashboardScreen(
     var stats by remember { mutableStateOf(ValidationStats()) }
     var logs by remember { mutableStateOf<List<ValidationLogItem>>(emptyList()) }
     var filterMode by remember { mutableStateOf("ALL") } // ALL, SUCCESS, BLOCKED
+    var showLogoutConfirmation by remember { mutableStateOf(false) }
 
     fun loadLogs() {
         isLoading = true
@@ -143,17 +145,7 @@ fun StaffDashboardScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(DangerBg)
                             .border(1.dp, DangerBorder, RoundedCornerShape(12.dp))
-                            .clickable {
-                                scope.launch {
-                                    try {
-                                        securePrefs.getRefreshToken()?.let {
-                                            ApiClient.getService(context).logout(LogoutRequest(it))
-                                        }
-                                    } catch (_: Exception) { }
-                                    securePrefs.clear()
-                                    onLogout()
-                                }
-                            },
+                            .clickable { showLogoutConfirmation = true },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Đăng xuất", tint = DangerFg, modifier = Modifier.size(19.dp))
@@ -340,6 +332,24 @@ fun StaffDashboardScreen(
 
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (showLogoutConfirmation) {
+        LogoutConfirmationDialog(
+            onDismiss = { showLogoutConfirmation = false },
+            onConfirm = {
+                showLogoutConfirmation = false
+                scope.launch {
+                    try {
+                        securePrefs.getRefreshToken()?.let {
+                            ApiClient.getService(context).logout(LogoutRequest(it))
+                        }
+                    } catch (_: Exception) { }
+                    securePrefs.clear()
+                    onLogout()
+                }
+            }
+        )
     }
 }
 

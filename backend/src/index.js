@@ -28,9 +28,10 @@ const PORT = process.env.PORT || 5000;
 app.use(securityHeadersMiddleware);
 
 // Phase 3 (FR-15): Strict CORS Policy
-const allowedOrigins = process.env.ALLOWED_ORIGINS
+const configuredOrigins = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim())
   : ['http://localhost:5000', 'http://10.0.2.2:5000', 'https://api.secureticket.vn'];
+const allowedOrigins = [...new Set([...configuredOrigins, 'http://42.96.5.186:5000'])];
 
 app.use(cors({
   origin: (origin, callback) => {

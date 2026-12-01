@@ -56,6 +56,7 @@ import com.example.quan_ly_ticket.ui.components.CryptoTerminalBox
 import com.example.quan_ly_ticket.ui.components.EventCardSkeleton
 import com.example.quan_ly_ticket.ui.components.EventCoverImage
 import com.example.quan_ly_ticket.ui.components.GlassCard
+import com.example.quan_ly_ticket.ui.components.LogoutConfirmationDialog
 import com.example.quan_ly_ticket.ui.components.NavigationTab
 import com.example.quan_ly_ticket.ui.components.PremiumPillSwitch
 import com.example.quan_ly_ticket.ui.components.SecureBottomNav
@@ -119,7 +120,7 @@ fun HomeScreen(
     // Settings state
     var biometricEnabled by remember { mutableStateOf(securePrefs.isBiometricEnabled()) }
     var securityAlertsEnabled by remember { mutableStateOf(true) }
-    var logoutConfirmPending by remember { mutableStateOf(false) }
+    var showLogoutConfirmation by remember { mutableStateOf(false) }
 
     fun refreshData() {
         isLoading = true
@@ -327,25 +328,7 @@ fun HomeScreen(
                         },
                         securityAlertsEnabled = securityAlertsEnabled,
                         onToggleSecurityAlerts = { securityAlertsEnabled = it },
-                        logoutConfirmPending = logoutConfirmPending,
-                        onLogoutClick = {
-                            if (logoutConfirmPending) {
-                                scope.launch {
-                                    try {
-                                        val refreshTok = securePrefs.getRefreshToken()
-                                        if (!refreshTok.isNullOrBlank()) {
-                                            ApiClient.getService(context).logout(LogoutRequest(refreshTok))
-                                        }
-                                    } catch (_: Exception) {
-                                    } finally {
-                                        securePrefs.clear()
-                                        onLogout()
-                                    }
-                                }
-                            } else {
-                                logoutConfirmPending = true
-                            }
-                        }
+                        onLogoutClick = { showLogoutConfirmation = true }
                     )
                 }
                 }
@@ -442,6 +425,27 @@ fun HomeScreen(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Rời hàng đợi", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showLogoutConfirmation) {
+        LogoutConfirmationDialog(
+            onDismiss = { showLogoutConfirmation = false },
+            onConfirm = {
+                showLogoutConfirmation = false
+                scope.launch {
+                    try {
+                        val refreshTok = securePrefs.getRefreshToken()
+                        if (!refreshTok.isNullOrBlank()) {
+                            ApiClient.getService(context).logout(LogoutRequest(refreshTok))
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        securePrefs.clear()
+                        onLogout()
+                    }
                 }
             }
         )
@@ -1369,7 +1373,6 @@ private fun SettingsView(
     onToggleBiometric: (Boolean) -> Unit,
     securityAlertsEnabled: Boolean,
     onToggleSecurityAlerts: (Boolean) -> Unit,
-    logoutConfirmPending: Boolean,
     onLogoutClick: () -> Unit
 ) {
     Column(
@@ -1610,7 +1613,7 @@ private fun SettingsView(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = if (logoutConfirmPending) "Nhấn lần nữa để đăng xuất" else "Đăng xuất an toàn",
+                text = "Đăng xuất an toàn",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color(0xFFB33D50)

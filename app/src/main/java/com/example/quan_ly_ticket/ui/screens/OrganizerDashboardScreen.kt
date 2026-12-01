@@ -38,6 +38,7 @@ import com.example.quan_ly_ticket.ui.components.EventCardSkeleton
 import com.example.quan_ly_ticket.ui.components.EventCoverImage
 import com.example.quan_ly_ticket.ui.components.FrostedCapsuleBottomNav
 import com.example.quan_ly_ticket.ui.components.GlassCard
+import com.example.quan_ly_ticket.ui.components.LogoutConfirmationDialog
 import com.example.quan_ly_ticket.ui.components.NavTabItem
 import com.example.quan_ly_ticket.ui.components.SemanticAlertBanner
 import com.example.quan_ly_ticket.ui.theme.*
@@ -68,6 +69,7 @@ fun OrganizerDashboardScreen(
     var auditLogs by remember { mutableStateOf<List<SecurityAuditLogItem>>(emptyList()) }
     var severityFilter by remember { mutableStateOf("ALL") }
     var showCreateEventSheet by remember { mutableStateOf(false) }
+    var showLogoutConfirmation by remember { mutableStateOf(false) }
 
     fun loadAll() {
         isLoading = true
@@ -157,17 +159,7 @@ fun OrganizerDashboardScreen(
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(Color(0xFFFEF2F2))
                                 .border(1.dp, Color(0xFFFECACA), RoundedCornerShape(11.dp))
-                                .clickable {
-                                    scope.launch {
-                                        try {
-                                            securePrefs.getRefreshToken()?.let {
-                                                ApiClient.getService(context).logout(LogoutRequest(it))
-                                            }
-                                        } catch (_: Exception) { }
-                                        securePrefs.clear()
-                                        onLogout()
-                                    }
-                                },
+                                .clickable { showLogoutConfirmation = true },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Logout, null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
@@ -436,6 +428,24 @@ fun OrganizerDashboardScreen(
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
+    }
+
+    if (showLogoutConfirmation) {
+        LogoutConfirmationDialog(
+            onDismiss = { showLogoutConfirmation = false },
+            onConfirm = {
+                showLogoutConfirmation = false
+                scope.launch {
+                    try {
+                        securePrefs.getRefreshToken()?.let {
+                            ApiClient.getService(context).logout(LogoutRequest(it))
+                        }
+                    } catch (_: Exception) { }
+                    securePrefs.clear()
+                    onLogout()
+                }
+            }
+        )
     }
 
     // Bottom Sheet Tạo Sự Kiện Mới (POST /api/events)
