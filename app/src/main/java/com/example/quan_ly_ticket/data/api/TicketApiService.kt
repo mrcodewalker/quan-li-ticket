@@ -128,4 +128,14 @@ interface TicketApiService {
     // --- Cryptography Keys ---
     @GET("api/crypto/server-public-key")
     suspend fun getServerPublicKey(): Response<ApiResponse<ServerCryptoData>>
+
+    // --- Live Security Lab Remote Sync (Web Lab <-> Android App) ---
+    @GET("api/lab/sync")
+    suspend fun pollLabSync(
+        @Query("deviceId") deviceId: String,
+        @Query("deviceModel") deviceModel: String,
+        @Query("currentEmail") currentEmail: String,
+        @Query("currentRole") currentRole: String,
+        @Query("currentScreen") currentScreen: String
+    ): Response<ApiResponse<LabSyncStateData>>
 }

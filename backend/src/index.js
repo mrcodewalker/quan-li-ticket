@@ -14,6 +14,7 @@ import validationRoutes from './routes/validationRoutes.js';
 import cryptoRoutes from './routes/cryptoRoutes.js';
 import queueRoutes from './routes/queueRoutes.js';
 import paymentRoutes, { ensureOrderColumns } from './routes/paymentRoutes.js';
+import labRoutes from './routes/labRoutes.js';
 
 dotenv.config();
 validateEnv();
@@ -72,6 +73,7 @@ app.use('/api/validate', validationRoutes);
 app.use('/api/crypto', cryptoRoutes);
 app.use('/api/queue', queueRoutes);
 app.use('/api/payment', paymentRoutes);
+app.use('/api/lab', labRoutes);
 
 // PC Security & Red-Team Lab Console (served on PC browser, offloaded from mobile app)
 app.get('/lab', (req, res) => {

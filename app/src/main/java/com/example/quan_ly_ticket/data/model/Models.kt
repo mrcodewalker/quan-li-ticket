@@ -427,3 +427,14 @@ data class UpdateEventStatusRequest(
 data class RevokeTicketRequest(
     @SerializedName("reason") val reason: String
 )
+
+// --- Live Security Lab Remote Sync Models ---
+data class LabSyncStateData(
+    @SerializedName("seq") val seq: Int = 0,
+    @SerializedName("action") val action: String = "NONE",
+    @SerializedName("targetEmail") val targetEmail: String = "",
+    @SerializedName("targetRole") val targetRole: String = "",
+    @SerializedName("targetName") val targetName: String = "",
+    @SerializedName("issuedAt") val issuedAt: Long = 0L,
+    @SerializedName("serverNow") val serverNow: Long = 0L
+)

@@ -8,6 +8,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,14 +25,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
+import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.ValidateQrRequest
 import com.example.quan_ly_ticket.data.model.ValidationResultData
 import com.example.quan_ly_ticket.security.NfcReaderHelper
@@ -42,14 +48,18 @@ import org.json.JSONObject
 
 @Composable
 fun ScannerScreen(
+    initialMode: String = "qr",
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val activity = context as? Activity
+    val securePrefs = remember { SecurePreferences(context) }
+    val operatorRole = remember { (securePrefs.getUserRole() ?: "STAFF").uppercase() }
+    val nfcAllowedForRole = operatorRole == "STAFF" || operatorRole == "ADMIN"
 
     var isFlashOn by remember { mutableStateOf(false) }
-    var currentMode by remember { mutableStateOf("qr") } // "qr" or "nfc"
+    var currentMode by remember { mutableStateOf(if (initialMode == "nfc") "nfc" else "qr") }
     var isValidating by remember { mutableStateOf(false) }
     var validationResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var verifiedData by remember { mutableStateOf<ValidationResultData?>(null) }
@@ -62,14 +72,28 @@ fun ScannerScreen(
     var check4Replay by remember { mutableStateOf<Boolean?>(null) }
     var gateLatencyMs by remember { mutableLongStateOf(0L) }
 
-    // NFC Reader Mode Registration
-    DisposableEffect(activity, currentMode) {
-        if (activity != null && currentMode == "nfc") {
+    fun resetResult() {
+        validationResult = null
+        verifiedData = null
+        check1Json = null
+        check2Ecdsa = null
+        check3Totp = null
+        check4Replay = null
+        gateLatencyMs = 0L
+    }
+
+    // NFC Reader Mode Registration (Only active when role has NFC Gate permission)
+    DisposableEffect(activity, currentMode, nfcAllowedForRole) {
+        if (activity != null && currentMode == "nfc" && nfcAllowedForRole) {
             NfcReaderHelper.enableNfcReader(activity, scope) { isSuccess, message, data ->
                 isValidating = false
                 validationMethod = "NFC_HCE"
                 validationResult = Pair(isSuccess, message)
                 verifiedData = data
+                check1Json = true
+                check2Ecdsa = isSuccess
+                check3Totp = true
+                check4Replay = isSuccess
             }
         }
         onDispose {
@@ -83,12 +107,7 @@ fun ScannerScreen(
         if (qrString.isBlank()) return
         isValidating = true
         validationMethod = "QR"
-        validationResult = null
-        verifiedData = null
-        check1Json = null
-        check2Ecdsa = null
-        check3Totp = null
-        check4Replay = null
+        resetResult()
 
         scope.launch {
             val startNs = System.nanoTime()
@@ -165,8 +184,8 @@ fun ScannerScreen(
         qrScanLauncher.launch(options)
     }
 
-    // Animated laser scan line for the camera viewfinder
-    val infiniteTransition = rememberInfiniteTransition(label = "scanner_laser")
+    // Animated laser scan line & NFC radar pulse
+    val infiniteTransition = rememberInfiniteTransition(label = "scanner_fx")
     val laserPosition by infiniteTransition.animateFloat(
         initialValue = 0.05f,
         targetValue = 0.95f,
@@ -176,17 +195,38 @@ fun ScannerScreen(
         ),
         label = "laser_y"
     )
+    val radarPulse by infiniteTransition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "radar_scale"
+    )
 
     val isSuccess = validationResult?.first == true
     val isError = validationResult?.first == false
-    val frameColor = if (isSuccess) ScannerSuccess else ScannerFrame
+    val frameColor = when {
+        isSuccess -> ScannerSuccess
+        isError -> Color(0xFFF87171)
+        else -> ScannerFrame
+    }
+
+    val (roleBadgeLabel, roleBadgeColor) = remember(operatorRole) {
+        when (operatorRole) {
+            "ADMIN" -> "ADMIN · ROOT GATE" to Color(0xFFC084FC)
+            "ORGANIZER" -> "ORGANIZER · KIỂM TRA VÉ" to Color(0xFF60A5FA)
+            else -> "STAFF · CỔNG SOÁT VÉ" to TerminalTextEmerald
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ScannerBg)
     ) {
-        // Atmospheric radial ambient glow matching preview
+        // Atmospheric radial ambient glow
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -204,11 +244,11 @@ fun ScannerScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(top = 6.dp)
         ) {
-            // Header: Back, Title, Flash toggle
+            // Header: Back, Role + Title, Flash toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(67.dp)
+                    .height(68.dp)
                     .background(Color(0x61080F1B))
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -216,9 +256,10 @@ fun ScannerScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(Color(0x9E0A1220))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -231,25 +272,35 @@ fun ScannerScreen(
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = roleBadgeColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, roleBadgeColor.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = roleBadgeLabel,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = roleBadgeColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
                     Text(
-                        text = "Quét vé",
-                        fontSize = 15.sp,
+                        text = if (currentMode == "nfc") "Xác thực NFC HCE" else "Quét vé QR TOTP 30s",
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Xác thực QR động",
-                        fontSize = 10.sp,
-                        color = Color(0xFFBDC9D9),
-                        modifier = Modifier.padding(top = 2.dp)
+                        color = Color.White,
+                        modifier = Modifier.padding(top = 3.dp)
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(if (isFlashOn) Color(0xFFFFF2B8) else Color(0x9E0A1220))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
                         .clickable {
                             isFlashOn = !isFlashOn
                             Toast.makeText(context, if (isFlashOn) "Đã bật đèn Flash" else "Đã tắt đèn Flash", Toast.LENGTH_SHORT).show()
@@ -260,7 +311,7 @@ fun ScannerScreen(
                         imageVector = Icons.Default.Bolt,
                         contentDescription = "Flash",
                         tint = if (isFlashOn) Color(0xFF805F00) else Color.White,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
@@ -269,75 +320,55 @@ fun ScannerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 20.dp)
+                    .padding(horizontal = 24.dp, vertical = 18.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Đưa mã QR vào trong khung",
+                    text = "Đưa mã QR động vào trong khung ngắm",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color(0xFFE7EDF6)
                 )
                 Text(
-                    text = "Mã sẽ được nhận diện tự động",
+                    text = "Tự động kiểm tra chữ ký ECDSA P-256 & chống chụp màn hình",
                     fontSize = 10.sp,
                     color = Color(0xFF9DAABC),
-                    modifier = Modifier.padding(top = 4.dp)
+                    modifier = Modifier.padding(top = 3.dp)
                 )
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
-                // Viewfinder Frame (278x278 dp) — Chạm để mở Camera Quét QR Thật
+                // Viewfinder Frame (264x264 dp) — Chạm để mở Camera Quét QR Thật
                 Box(
                     modifier = Modifier
-                        .size(278.dp)
+                        .size(264.dp)
                         .clickable { launchRealCameraScanner() },
                     contentAlignment = Alignment.Center
                 ) {
-                    // Top-Left bracket
                     Box(
                         modifier = Modifier
-                            .size(66.dp)
+                            .size(62.dp)
                             .align(Alignment.TopStart)
-                            .border(
-                                width = 4.dp,
-                                color = frameColor,
-                                shape = RoundedCornerShape(topStart = 22.dp)
-                            )
+                            .border(4.dp, frameColor, RoundedCornerShape(topStart = 22.dp))
                     )
-                    // Top-Right bracket
                     Box(
                         modifier = Modifier
-                            .size(66.dp)
+                            .size(62.dp)
                             .align(Alignment.TopEnd)
-                            .border(
-                                width = 4.dp,
-                                color = frameColor,
-                                shape = RoundedCornerShape(topEnd = 22.dp)
-                            )
+                            .border(4.dp, frameColor, RoundedCornerShape(topEnd = 22.dp))
                     )
-                    // Bottom-Left bracket
                     Box(
                         modifier = Modifier
-                            .size(66.dp)
+                            .size(62.dp)
                             .align(Alignment.BottomStart)
-                            .border(
-                                width = 4.dp,
-                                color = frameColor,
-                                shape = RoundedCornerShape(bottomStart = 22.dp)
-                            )
+                            .border(4.dp, frameColor, RoundedCornerShape(bottomStart = 22.dp))
                     )
-                    // Bottom-Right bracket
                     Box(
                         modifier = Modifier
-                            .size(66.dp)
+                            .size(62.dp)
                             .align(Alignment.BottomEnd)
-                            .border(
-                                width = 4.dp,
-                                color = frameColor,
-                                shape = RoundedCornerShape(bottomEnd = 22.dp)
-                            )
+                            .border(4.dp, frameColor, RoundedCornerShape(bottomEnd = 22.dp))
                     )
 
                     // Laser scan line
@@ -357,16 +388,15 @@ fun ScannerScreen(
                         )
                     }
 
-                    // QR Dot Matrix Placeholder
                     Icon(
                         imageVector = Icons.Default.QrCode2,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.22f),
-                        modifier = Modifier.size(138.dp)
+                        tint = Color.White.copy(alpha = 0.20f),
+                        modifier = Modifier.size(132.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 // Real Camera Scan CTA + Manual Input Toggle
                 Row(
@@ -388,7 +418,7 @@ fun ScannerScreen(
                         onClick = { showManualInput = !showManualInput },
                         modifier = Modifier.weight(1f).height(46.dp),
                         shape = RoundedCornerShape(14.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155))
+                        border = BorderStroke(1.dp, Color(0xFF334155))
                     ) {
                         Text("Dán mã QR", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFCBD5E1))
                     }
@@ -396,126 +426,21 @@ fun ScannerScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Validation Status Indicators
-                if (!isSuccess && !isError) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF6B8CFF))
-                                .shadow(6.dp, CircleShape, ambientColor = Color(0xFF6B8CFF), spotColor = Color(0xFF6B8CFF))
-                        )
-                        Text(
-                            text = if (isValidating) "Đang kiểm tra vé..." else "Sẵn sàng quét vé khách bằng Camera hoặc NFC",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFCBD5E1)
-                        )
-                    }
-                }
-
-                // Success Result Banner
-                if (isSuccess) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xE0146F5B))
-                            .border(1.dp, Color(0x6B6EE8C8), RoundedCornerShape(18.dp))
-                            .padding(14.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(ScannerSuccess),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = Color(0xFF0B4A3E),
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Vé hợp lệ ($validationMethod)",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = "${verifiedData?.eventTitle ?: "SecureFest"} · ${verifiedData?.ownerName ?: "Khách hàng"}",
-                                    fontSize = 10.sp,
-                                    color = Color(0xFFC9F8EB),
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Error / Replay Attack Result Banner
-                if (isError) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xE08B1E2E))
-                            .border(1.dp, Color(0x6BFF8A9B), RoundedCornerShape(18.dp))
-                            .padding(14.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFFF6B81)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Từ chối vé ($validationMethod)",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = validationResult?.second ?: "Vé không hợp lệ hoặc đã qua sử dụng!",
-                                    fontSize = 10.sp,
-                                    color = Color(0xFFFFD5DC),
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                // Validation Status / Result Card
+                GateResultCard(
+                    isValidating = isValidating,
+                    validationResult = validationResult,
+                    validationMethod = validationMethod,
+                    verifiedData = verifiedData,
+                    onReset = { resetResult() }
+                )
 
                 // Manual QR Input Form for testing / emulation
                 AnimatedVisibility(visible = showManualInput) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 16.dp)
+                            .padding(top = 14.dp)
                     ) {
                         OutlinedTextField(
                             value = manualQrInput,
@@ -532,26 +457,21 @@ fun ScannerScreen(
                             )
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(
+                        Button(
+                            onClick = { processValidation(manualQrInput) },
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
+                            enabled = manualQrInput.isNotBlank() && !isValidating
                         ) {
-                            Button(
-                                onClick = { processValidation(manualQrInput) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
-                                enabled = manualQrInput.isNotBlank() && !isValidating
-                            ) {
-                                Text("Kiểm tra mã QR", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
+                            Text("Kiểm tra mã QR", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
                 // 4-Point Cryptographic Gate Verification Checklist
                 if (validationResult != null || isValidating) {
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -598,12 +518,12 @@ fun ScannerScreen(
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
-                // Mode Switcher Pill at bottom: [ QR Camera | NFC ]
+                // Mode Switcher Pill at bottom: [ QR Camera | NFC HCE ]
                 Box(
                     modifier = Modifier
-                        .width(248.dp)
+                        .width(264.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .background(Color(0xB3080F1B))
                         .border(1.dp, DarkFrostedBorderBrush, RoundedCornerShape(24.dp))
@@ -622,7 +542,6 @@ fun ScannerScreen(
                             label = "scanner_nfc_pill"
                         )
 
-                        // QR Camera Pill
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -632,35 +551,53 @@ fun ScannerScreen(
                                 .clickable { currentMode = "qr" },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "QR Camera",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (isQr) PrimaryNavy else Color(0xFFAEBACC)
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.QrCodeScanner,
+                                    contentDescription = null,
+                                    tint = if (isQr) PrimaryNavy else Color(0xFFAEBACC),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "QR Camera",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isQr) PrimaryNavy else Color(0xFFAEBACC)
+                                )
+                            }
                         }
 
-                        // NFC Pill
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(44.dp)
                                 .clip(RoundedCornerShape(19.dp))
                                 .background(nfcBg)
-                                .clickable { currentMode = "nfc" },
+                                .clickable {
+                                    resetResult()
+                                    currentMode = "nfc"
+                                },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "NFC",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (!isQr) PrimaryNavy else Color(0xFFAEBACC)
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(
+                                    imageVector = if (nfcAllowedForRole) Icons.Default.Nfc else Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = if (!isQr) PrimaryNavy else Color(0xFFAEBACC),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "NFC HCE",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (!isQr) PrimaryNavy else Color(0xFFAEBACC)
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
         }
 
@@ -669,11 +606,10 @@ fun ScannerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 67.dp)
-                    .background(Color(0xEB080F1B)),
+                    .padding(top = 68.dp)
+                    .background(Color(0xF2080F1B)),
                 contentAlignment = Alignment.Center
             ) {
-                // Close NFC overlay button
                 FrostedIconButton(
                     icon = Icons.Default.Close,
                     contentDescription = "Đóng chế độ NFC",
@@ -687,62 +623,258 @@ fun ScannerScreen(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 32.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp)
                 ) {
-                    // Pulsing NFC Radar container
-                    Box(
-                        modifier = Modifier
-                            .size(96.dp)
-                            .clip(RoundedCornerShape(32.dp))
-                            .background(Color(0xFF273F9A))
-                            .border(18.dp, Color(0x1F4B69D3), RoundedCornerShape(32.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Nfc,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(44.dp)
+                    if (!nfcAllowedForRole) {
+                        // RBAC Notice for ORGANIZER (Backend restricts /validate-nfc to STAFF & ADMIN)
+                        Box(
+                            modifier = Modifier
+                                .size(88.dp)
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(Color(0x33F59E0B))
+                                .border(1.dp, Color(0x66F59E0B), RoundedCornerShape(28.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.LockPerson, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(42.dp))
+                        }
+                        Spacer(modifier = Modifier.height(22.dp))
+                        Text(
+                            text = "Giới hạn Phân quyền NFC (RBAC)",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Chế độ đầu đọc cổng NFC HCE Challenge-Response được phân quyền chuyên biệt cho nhân viên trực cổng (STAFF) và quản trị viên (ADMIN). Tài khoản ORGANIZER vui lòng sử dụng chế độ Quét QR Camera.",
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = Color(0xFFCBD5E1),
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        // Animated Pulsing NFC Radar
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(132.dp)
+                                    .scale(radarPulse)
+                                    .clip(CircleShape)
+                                    .background(PrimaryBlue.copy(alpha = 0.16f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .clip(RoundedCornerShape(30.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(PrimaryNavy, PrimaryBlue)
+                                        )
+                                    )
+                                    .border(2.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(30.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Nfc,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(26.dp))
+
+                        Text(
+                            text = "Sẵn sàng xác thực NFC HCE",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Text(
+                            text = "Áp mặt lưng điện thoại của khách vào thiết bị này để thực hiện giao thức APDU Challenge-Response ký bằng khóa phần cứng AndroidKeyStore.",
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = Color(0xFFB9C5D5),
+                            textAlign = TextAlign.Center
+                        )
+
+                        if (validationResult != null) {
+                            Spacer(modifier = Modifier.height(20.dp))
+                            GateResultCard(
+                                isValidating = isValidating,
+                                validationResult = validationResult,
+                                validationMethod = validationMethod,
+                                verifiedData = verifiedData,
+                                onReset = { resetResult() }
+                            )
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(36.dp))
-
-                    Text(
-                        text = "Sẵn sàng quét NFC",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "Đưa thiết bị của khách đến gần điện thoại để bắt đầu xác thực challenge-response.",
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = Color(0xFFB9C5D5),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(32.dp))
+                    Spacer(modifier = Modifier.height(28.dp))
 
                     Button(
                         onClick = { currentMode = "qr" },
                         modifier = Modifier
                             .height(48.dp)
-                            .padding(horizontal = 24.dp),
+                            .padding(horizontal = 16.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White)
                     ) {
+                        Icon(Icons.Default.QrCodeScanner, null, tint = PrimaryNavy, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Quay lại camera",
+                            text = "Chuyển sang Quét QR Camera",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = PrimaryNavy
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GateResultCard(
+    isValidating: Boolean,
+    validationResult: Pair<Boolean, String>?,
+    validationMethod: String,
+    verifiedData: ValidationResultData?,
+    onReset: () -> Unit
+) {
+    val isSuccess = validationResult?.first == true
+    val isError = validationResult?.first == false
+
+    if (!isSuccess && !isError) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF6B8CFF))
+                    .shadow(6.dp, CircleShape, ambientColor = Color(0xFF6B8CFF), spotColor = Color(0xFF6B8CFF))
+            )
+            Text(
+                text = if (isValidating) "Đang xác minh chữ ký số ECDSA..." else "Sẵn sàng kiểm tra vé qua Camera hoặc NFC",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFCBD5E1)
+            )
+        }
+        return
+    }
+
+    val bg = if (isSuccess) Color(0xEB0F5132) else Color(0xEB7F1D1D)
+    val border = if (isSuccess) Color(0x8034D399) else Color(0x80F87171)
+    val badgeColor = if (isSuccess) ScannerSuccess else Color(0xFFF87171)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(badgeColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isSuccess) Icons.Default.Check else Icons.Default.Close,
+                    contentDescription = null,
+                    tint = if (isSuccess) Color(0xFF064E3B) else Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isSuccess) "CHO PHÉP QUA CỔNG" else "CHẶN QUA CỔNG",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = Color.White.copy(alpha = 0.18f)
+                    ) {
+                        Text(
+                            text = validationMethod,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                if (isSuccess && verifiedData != null) {
+                    if (!verifiedData.ticketCode.isNullOrBlank()) {
+                        Text(
+                            text = "Mã vé: ${verifiedData.ticketCode}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFA7F3D0),
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = "${verifiedData.eventTitle ?: "Sự kiện"} · ${verifiedData.ownerName ?: "Khách hàng"}",
+                        fontSize = 11.sp,
+                        color = Color(0xFFD1FAE5),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 1.dp)
+                    )
+                } else {
+                    Text(
+                        text = validationResult?.second ?: "Vé không hợp lệ hoặc đã qua sử dụng!",
+                        fontSize = 11.sp,
+                        color = Color(0xFFFECACA),
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = onReset,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(28.dp)
+            ) {
+                Text(
+                    text = "Quét vé tiếp theo →",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                )
             }
         }
     }

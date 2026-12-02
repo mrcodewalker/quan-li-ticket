@@ -1,15 +1,23 @@
 package com.example.quan_ly_ticket
 
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.SyncLock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -23,14 +31,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.example.quan_ly_ticket.data.api.ApiClient
+import com.example.quan_ly_ticket.data.local.EncryptedTicketVault
 import com.example.quan_ly_ticket.data.local.SecurePreferences
+import com.example.quan_ly_ticket.data.model.BindDeviceRequest
 import com.example.quan_ly_ticket.data.model.CreateOrderData
 import com.example.quan_ly_ticket.data.model.Event
+import com.example.quan_ly_ticket.data.model.LoginRequest
+import com.example.quan_ly_ticket.data.model.LogoutRequest
 import com.example.quan_ly_ticket.data.model.Ticket
+import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.security.SecurityCheck
+import com.example.quan_ly_ticket.service.SecureTicketHceService
 import com.example.quan_ly_ticket.ui.components.NavigationTab
 import com.example.quan_ly_ticket.ui.screens.*
 import com.example.quan_ly_ticket.ui.theme.SecureTicketTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class Screen {
     LOGIN,
@@ -86,6 +106,130 @@ class MainActivity : FragmentActivity() {
                     var selectedTicket by remember { mutableStateOf<Ticket?>(null) }
                     var activeOrder by remember { mutableStateOf<CreateOrderData?>(null) }
                     var homeTab by remember { mutableStateOf(NavigationTab.HOME) }
+                    var scannerInitialMode by remember { mutableStateOf("qr") }
+                    var sessionEpoch by remember { mutableIntStateOf(0) }
+                    var labSyncBannerText by remember { mutableStateOf<String?>(null) }
+                    val coroutineScope = rememberCoroutineScope()
+
+                    val deviceUniqueId = remember {
+                        try {
+                            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "android-sim"
+                        } catch (_: Exception) {
+                            "android-sim"
+                        }
+                    }
+                    val deviceModelLabel = remember { "${Build.MANUFACTURER} ${Build.MODEL}".trim() }
+
+                    // Cầu nối đồng bộ thời gian thực với Web Security Lab (/lab):
+                    // Khi bấm chọn tài khoản Role hoặc lệnh điều khiển trên Web Lab, App Android tự động đổi tài khoản & chuyển màn hình ngay!
+                    LaunchedEffect(Unit) {
+                        var lastHandledSeq = -1
+                        val ticketVault = EncryptedTicketVault(this@MainActivity)
+                        while (isActive) {
+                            try {
+                                val api = ApiClient.getService(this@MainActivity)
+                                val syncRes = api.pollLabSync(
+                                    deviceId = deviceUniqueId,
+                                    deviceModel = deviceModelLabel,
+                                    currentEmail = securePrefs.getUserEmail() ?: "",
+                                    currentRole = securePrefs.getUserRole() ?: "GUEST",
+                                    currentScreen = currentScreen.name
+                                )
+                                val syncData = syncRes.body()?.data
+                                if (syncRes.isSuccessful && syncData != null) {
+                                    if (lastHandledSeq == -1) {
+                                        // Khởi tạo mốc ban đầu; nếu lệnh vừa mới bấm trên Lab trong vòng 4s thì thực thi luôn
+                                        val isFreshClick = (syncData.serverNow - syncData.issuedAt) in 0L..4000L && syncData.action != "NONE"
+                                        lastHandledSeq = if (isFreshClick) syncData.seq - 1 else syncData.seq
+                                    }
+
+                                    if (syncData.seq > lastHandledSeq) {
+                                        lastHandledSeq = syncData.seq
+                                        when (syncData.action) {
+                                            "SWITCH_ROLE" -> {
+                                                if (syncData.targetEmail.isNotBlank()) {
+                                                    val loginRes = api.login(LoginRequest(syncData.targetEmail, "SecureTicket@2026"))
+                                                    val loginData = loginRes.body()?.data
+                                                    if (loginRes.isSuccessful && loginData != null) {
+                                                        withContext(Dispatchers.IO) {
+                                                            SecureTicketHceService.activeTicketId = null
+                                                            securePrefs.saveAuthTokens(
+                                                                accessToken = loginData.accessToken,
+                                                                refreshToken = loginData.refreshToken,
+                                                                expiresInSeconds = loginData.expiresIn
+                                                            )
+                                                            securePrefs.saveUser(
+                                                                id = loginData.user.id,
+                                                                email = loginData.user.email,
+                                                                fullName = loginData.user.fullName,
+                                                                role = loginData.user.role,
+                                                                phone = loginData.user.phone ?: "0988.765.432"
+                                                            )
+                                                            ticketVault.saveCustomerPiiEncrypted(
+                                                                EncryptedTicketVault.CustomerPiiRecord(
+                                                                    userId = loginData.user.id,
+                                                                    fullName = loginData.user.fullName,
+                                                                    email = loginData.user.email,
+                                                                    phone = loginData.user.phone ?: "0988.765.432",
+                                                                    identityNumberMasked = "079204***889"
+                                                                )
+                                                            )
+                                                            try {
+                                                                val pubKeyBase64 = KeystoreManager.getDevicePublicKeyBase64()
+                                                                api.bindDevice(BindDeviceRequest(pubKeyBase64))
+                                                            } catch (_: Exception) {}
+                                                        }
+                                                        selectedEvent = null
+                                                        selectedTicket = null
+                                                        activeOrder = null
+                                                        homeTab = NavigationTab.HOME
+                                                        sessionEpoch += 1
+                                                        currentScreen = homeScreenForRole(loginData.user.role)
+                                                        labSyncBannerText = "Đồng bộ từ Web Lab: [${loginData.user.role}] ${loginData.user.fullName}"
+                                                        coroutineScope.launch {
+                                                            delay(3800L)
+                                                            labSyncBannerText = null
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            "OPEN_SCANNER_QR" -> {
+                                                scannerInitialMode = "qr"
+                                                currentScreen = Screen.SCANNER
+                                                labSyncBannerText = "Điều khiển từ Web Lab: Đã mở Cổng Quét QR Động 30s"
+                                                coroutineScope.launch { delay(3200L); labSyncBannerText = null }
+                                            }
+                                            "OPEN_SCANNER_NFC" -> {
+                                                scannerInitialMode = "nfc"
+                                                currentScreen = Screen.SCANNER
+                                                labSyncBannerText = "Điều khiển từ Web Lab: Đã mở Đầu đọc NFC HCE"
+                                                coroutineScope.launch { delay(3200L); labSyncBannerText = null }
+                                            }
+                                            "FORCE_LOGOUT" -> {
+                                                withContext(Dispatchers.IO) {
+                                                    try {
+                                                        securePrefs.getRefreshToken()?.let { api.logout(LogoutRequest(it)) }
+                                                    } catch (_: Exception) {}
+                                                    SecureTicketHceService.activeTicketId = null
+                                                    securePrefs.clear()
+                                                }
+                                                selectedEvent = null
+                                                selectedTicket = null
+                                                activeOrder = null
+                                                sessionEpoch += 1
+                                                currentScreen = Screen.LOGIN
+                                                labSyncBannerText = "Web Lab: Đã thu hồi phiên & đăng xuất thiết bị từ xa!"
+                                                coroutineScope.launch { delay(3500L); labSyncBannerText = null }
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                            }
+                            delay(1600L)
+                        }
+                    }
 
                     fun requestBiometricAuth(title: String, subtitle: String, onVerified: () -> Unit) {
                         if (!securePrefs.isBiometricEnabled()) {
@@ -101,6 +245,35 @@ class MainActivity : FragmentActivity() {
                     }
 
                     Column(modifier = Modifier.fillMaxSize()) {
+                        // Thông báo trực quan khi nhận lệnh đổi Role / điều khiển trực tiếp từ Web Security Lab
+                        AnimatedVisibility(
+                            visible = labSyncBannerText != null,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF065F46))
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SyncLock,
+                                    contentDescription = "Lab Sync",
+                                    tint = Color(0xFF6EE7B7),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = labSyncBannerText ?: "",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+
                         // Phase 3 (FR-19): Adaptive RASP Security Banner khi phát hiện môi trường rủi ro trên bản Release
                         if (securityStatus.isRestrictedMode) {
                             Row(
@@ -127,9 +300,11 @@ class MainActivity : FragmentActivity() {
                         }
 
                         Box(modifier = Modifier.weight(1f)) {
+                            key(sessionEpoch) {
                             when (currentScreen) {
                                 Screen.LOGIN -> LoginScreen(
                                     onLoginSuccess = { role ->
+                                        sessionEpoch += 1
                                         currentScreen = homeScreenForRole(role)
                                     },
                                     onTriggerBiometric = {
@@ -152,12 +327,18 @@ class MainActivity : FragmentActivity() {
                                 )
 
                                 Screen.STAFF_DASHBOARD -> StaffDashboardScreen(
-                                    onOpenScanner = { currentScreen = Screen.SCANNER },
+                                    onOpenScanner = { mode ->
+                                        scannerInitialMode = mode
+                                        currentScreen = Screen.SCANNER
+                                    },
                                     onLogout = { currentScreen = Screen.LOGIN }
                                 )
 
                                 Screen.ORGANIZER_DASHBOARD -> OrganizerDashboardScreen(
-                                    onOpenScanner = { currentScreen = Screen.SCANNER },
+                                    onOpenScanner = { mode ->
+                                        scannerInitialMode = mode
+                                        currentScreen = Screen.SCANNER
+                                    },
                                     onRequireBiometric = { title, subtitle, onVerified ->
                                         requestBiometricAuth(title, subtitle, onVerified)
                                     },
@@ -238,8 +419,13 @@ class MainActivity : FragmentActivity() {
                                 }
 
                                 Screen.SCANNER -> ScannerScreen(
-                                    onBack = { currentScreen = homeScreenForRole() }
+                                    initialMode = scannerInitialMode,
+                                    onBack = {
+                                        scannerInitialMode = "qr"
+                                        currentScreen = homeScreenForRole()
+                                    }
                                 )
+                            }
                             }
                         }
                     }

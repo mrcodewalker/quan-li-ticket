@@ -8,11 +8,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,8 +26,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,7 +39,9 @@ import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
 import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.*
+import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.ui.components.AlertType
+import com.example.quan_ly_ticket.ui.components.CryptoTerminalBox
 import com.example.quan_ly_ticket.ui.components.EventCardSkeleton
 import com.example.quan_ly_ticket.ui.components.EventCoverImage
 import com.example.quan_ly_ticket.ui.components.FrostedCapsuleBottomNav
@@ -46,15 +54,16 @@ import kotlinx.coroutines.launch
 import java.text.DecimalFormat
 
 /**
- * Cổng Quản Trị Ban Tổ Chức Sự Kiện (RBAC: ORGANIZER / ADMIN)
- * - Tab 1: Tổng quan Doanh thu, Quản lý & Tạo Sự kiện mới, Đóng/Mở bán vé.
- * - Tab 2: Quản lý Vé phát hành & Thu hồi vé gian lận / phe vé tức thì (Yêu cầu Face ID / Vân tay).
- * - Tab 3: Trung tâm Giám sát An ninh (SIEM Audit Logs) theo dõi tấn công Replay, Webhook, Anti-Scalping.
+ * Cổng Quản Trị Phân Tầng cho Ban Tổ Chức (ORGANIZER) & Quản Trị Hệ Thống (ADMIN):
+ * - Tự động nhận diện role hiện tại để hiển thị giao diện phân quyền riêng biệt:
+ *   + ORGANIZER (Royal Blue): Quản lý sự kiện, theo dõi doanh thu, thu hồi vé gian lận, xem SIEM.
+ *   + ADMIN (Royal Purple Root Console): Toàn quyền hệ thống + Bảng Zero-Trust Security Posture,
+ *     Ma trận phân quyền RBAC và cổng kiểm tra cả QR lẫn NFC HCE.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrganizerDashboardScreen(
-    onOpenScanner: () -> Unit,
+    onOpenScanner: (initialMode: String) -> Unit,
     onRequireBiometric: (title: String, subtitle: String, onVerified: () -> Unit) -> Unit,
     onLogout: () -> Unit
 ) {
@@ -63,10 +72,29 @@ fun OrganizerDashboardScreen(
     val securePrefs = remember { SecurePreferences(context) }
     val formatter = remember { DecimalFormat("#,###") }
 
+    val userRole = remember { (securePrefs.getUserRole() ?: "ORGANIZER").uppercase() }
+    val isAdmin = userRole == "ADMIN"
+    val userFullName = remember {
+        securePrefs.getUserFullName() ?: if (isAdmin) "Quản Trị Hệ Thống" else "Ban Tổ Chức"
+    }
+    val userEmail = remember {
+        securePrefs.getUserEmail() ?: if (isAdmin) "admin@secureticket.com" else "organizer@secureticket.com"
+    }
+    val hwSecurityLevel = remember { KeystoreManager.getHardwareSecurityLevel() }
+
+    val roleAccent = if (isAdmin) PurpleAccent else PrimaryBlue
+    val roleDark = if (isAdmin) PurpleDark else PrimaryNavy
+
     var activeTab by remember { mutableIntStateOf(0) } // 0=Events, 1=Tickets/Revoke, 2=SIEM Audit
     var isLoading by remember { mutableStateOf(true) }
     var dashboard by remember { mutableStateOf(OrganizerDashboardData()) }
     var auditLogs by remember { mutableStateOf<List<SecurityAuditLogItem>>(emptyList()) }
+
+    // Filters for Tab 1 (Tickets) & Tab 2 (SIEM)
+    var ticketSearch by remember { mutableStateOf("") }
+    var ticketStatusFilter by remember { mutableStateOf("ALL") }
+    var pendingRevokeTicket by remember { mutableStateOf<OrganizerTicketItem?>(null) }
+
     var severityFilter by remember { mutableStateOf("ALL") }
     var showCreateEventSheet by remember { mutableStateOf(false) }
     var showLogoutConfirmation by remember { mutableStateOf(false) }
@@ -86,7 +114,7 @@ fun OrganizerDashboardScreen(
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                Toast.makeText(context, "Lỗi tải dữ liệu BTC: ${e.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Lỗi tải dữ liệu quản trị: ${e.message}", Toast.LENGTH_SHORT).show()
             } finally {
                 isLoading = false
             }
@@ -95,11 +123,12 @@ fun OrganizerDashboardScreen(
 
     LaunchedEffect(Unit) { loadAll() }
 
-    val orgTabs = remember {
+    val alertBadgeCount = dashboard.summary.securityAlerts
+    val orgTabs = remember(alertBadgeCount, isAdmin) {
         listOf(
-            NavTabItem("Sự kiện", Icons.Default.Event),
-            NavTabItem("Thu hồi vé", Icons.Default.GppBad),
-            NavTabItem("Nhật ký an ninh", Icons.Default.Shield)
+            NavTabItem(if (isAdmin) "Điều hành" else "Sự kiện", Icons.Default.Event),
+            NavTabItem("Kiểm soát vé", Icons.Default.GppBad),
+            NavTabItem("SIEM", Icons.Default.Shield, badgeCount = alertBadgeCount)
         )
     }
 
@@ -112,61 +141,107 @@ fun OrganizerDashboardScreen(
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header
+                // Role-Aware Top Identity Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFEFF6FF)) {
-                            Text(
-                                text = "BAN TỔ CHỨC",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = PrimaryBlue,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = if (isAdmin) {
+                                            listOf(PurpleDark, PurpleAccent)
+                                        } else {
+                                            listOf(PrimaryNavy, PrimaryBlue)
+                                        }
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isAdmin) Icons.Default.AdminPanelSettings else Icons.Default.WorkspacePremium,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
-                        Text(
-                            text = securePrefs.getUserFullName() ?: "Ban Tổ Chức",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black,
-                            color = TextDark,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isAdmin) PurpleBg else InfoBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isAdmin) PurpleAccent.copy(alpha = 0.25f) else InfoBorder
+                                )
+                            ) {
+                                Text(
+                                    text = if (isAdmin) "QUẢN TRỊ HỆ THỐNG · ADMIN" else "BAN TỔ CHỨC · ORGANIZER",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isAdmin) PurpleText else PrimaryBlue,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                            Text(
+                                text = userFullName,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Black,
+                                color = TextDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                            Text(
+                                text = userEmail,
+                                fontSize = 11.sp,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(Color.White)
-                                .border(1.dp, BorderLight, RoundedCornerShape(11.dp))
+                                .border(1.dp, BorderLight, RoundedCornerShape(12.dp))
                                 .clickable { loadAll() },
                             contentAlignment = Alignment.Center
                         ) {
                             if (isLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = PrimaryBlue)
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = roleAccent)
                             } else {
-                                Icon(Icons.Default.Refresh, null, tint = TextDark, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "Làm mới", tint = TextDark, modifier = Modifier.size(19.dp))
                             }
                         }
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(Color(0xFFFEF2F2))
-                                .border(1.dp, Color(0xFFFECACA), RoundedCornerShape(11.dp))
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(DangerBg)
+                                .border(1.dp, DangerBorder, RoundedCornerShape(12.dp))
                                 .clickable { showLogoutConfirmation = true },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Đăng xuất", tint = DangerFg, modifier = Modifier.size(19.dp))
                         }
                     }
                 }
 
+                // Animated Tab Content (Wrapped in Column so children never overlap!)
                 AnimatedContent(
                     targetState = activeTab,
                     transitionSpec = {
@@ -179,243 +254,704 @@ fun OrganizerDashboardScreen(
                     },
                     label = "org_tab_transition"
                 ) { tab ->
-                when (tab) {
-                    // ================= TAB 0: TỔNG QUAN & QUẢN LÝ SỰ KIỆN =================
-                    0 -> {
-                        val s = dashboard.summary
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OrgKpiCard("Doanh thu thực", "${formatter.format(s.totalRevenue)} ₫", PrimaryBlue, Modifier.weight(1f))
-                            OrgKpiCard("Vé phát hành", "${s.totalIssued} vé", Color(0xFF0F766E), Modifier.weight(1f))
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OrgKpiCard("Đã check-in", "${s.checkedInTickets} vé", Color(0xFF15803D), Modifier.weight(1f))
-                            OrgKpiCard("Cảnh báo an ninh", "${s.securityAlerts} sự kiện", Color(0xFFDC2626), Modifier.weight(1f))
-                        }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        when (tab) {
+                            // ================= TAB 0: TỔNG QUAN & ĐIỀU HÀNH SỰ KIỆN =================
+                            0 -> {
+                                val s = dashboard.summary
+                                val checkInPct = if (s.totalIssued > 0) {
+                                    ((s.checkedInTickets.toFloat() / s.totalIssued.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                } else 0
 
-                        // Quick Actions Row
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = { showCreateEventSheet = true },
-                                modifier = Modifier.weight(1.3f).height(44.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
-                            ) {
-                                Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Tạo sự kiện 2k", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenScanner,
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.QrCodeScanner, null, tint = TextDark, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Soát vé", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextDark)
-                            }
-                        }
-
-                        Text("Sự kiện đang quản lý (${dashboard.events.size})", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
-
-                        if (isLoading && dashboard.events.isEmpty()) {
-                            repeat(3) { EventCardSkeleton() }
-                        } else {
-                            dashboard.events.forEach { ev ->
-                                val style = remember(ev.title) { posterStyleForEvent(ev.title) }
-                                val isOpen = ev.status == "UPCOMING" || ev.status == "ONGOING"
-                                GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        EventCoverImage(
-                                            url = style.imageUrl,
-                                            modifier = Modifier.size(58.dp).clip(RoundedCornerShape(12.dp))
-                                        )
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text(ev.title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextDark, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            Text(
-                                                "Giá ${formatter.format(ev.ticketPrice)} ₫ · Đã phát ${ev.issuedCount} · Check-in ${ev.usedCount}",
-                                                fontSize = 10.sp, color = TextMuted
-                                            )
-                                            Text("Còn ${ev.availableTickets}/${ev.totalTickets} vé · ${ev.status}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = if (isOpen) Color(0xFF15803D) else Color(0xFFDC2626))
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val nextStatus = if (isOpen) "CANCELLED" else "UPCOMING"
-                                                scope.launch {
-                                                    try {
-                                                        val res = ApiClient.getService(context)
-                                                            .updateEventStatus(ev.id, UpdateEventStatusRequest(nextStatus))
-                                                        if (res.isSuccessful) {
-                                                            Toast.makeText(context, if (isOpen) "Đã tạm khóa bán vé" else "Đã mở bán lại", Toast.LENGTH_SHORT).show()
-                                                            loadAll()
-                                                        }
-                                                    } catch (_: Exception) { }
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.height(32.dp)
-                                        ) {
-                                            Text(if (isOpen) "Tạm đóng" else "Mở lại", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (isOpen) Color(0xFFDC2626) else PrimaryBlue)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // ================= TAB 1: QUẢN LÝ VÉ & THU HỒI VÉ GIAN LẬN =================
-                    1 -> {
-                        SemanticAlertBanner(
-                            type = AlertType.ERROR,
-                            title = "Thu hồi Vé Tức Thì (Instant Revocation)",
-                            message = "Khi phát hiện phe vé hoặc gian lận, Ban tổ chức xác thực sinh trắc học để vô hiệu hóa vé ngay lập tức. Email khách được ẩn bớt để bảo vệ quyền riêng tư."
-                        )
-
-                        dashboard.recentTickets.forEach { t ->
-                            val isActive = t.status == "ACTIVE"
-                            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(13.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                // Role-Distinct Hero Summary Banner
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(22.dp),
+                                    shadowElevation = 6.dp,
+                                    color = Color.Transparent
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(t.ticketCode, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, color = TextDark)
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = when (t.status) {
-                                                    "ACTIVE" -> Color(0xFFDCFCE7)
-                                                    "USED" -> Color(0xFFF1F5F9)
-                                                    else -> Color(0xFFFEE2E2)
-                                                }
-                                            ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                Brush.linearGradient(
+                                                    colors = if (isAdmin) {
+                                                        listOf(Color(0xFF1E1B4B), PurpleDark, PurpleAccent)
+                                                    } else {
+                                                        listOf(Color(0xFF0F172A), PrimaryNavy, PrimaryBlue)
+                                                    }
+                                                )
+                                            )
+                                            .padding(18.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = t.status,
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = when (t.status) {
-                                                        "ACTIVE" -> Color(0xFF15803D)
-                                                        "USED" -> TextMuted
-                                                        else -> Color(0xFFDC2626)
-                                                    },
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    text = if (isAdmin) "Tổng doanh thu toàn hệ thống" else "Doanh thu bán vé thực nhận",
+                                                    fontSize = 11.sp,
+                                                    color = Color(0xFFCBD5E1),
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                Text(
+                                                    text = "${formatter.format(s.totalRevenue)} ₫",
+                                                    fontSize = 26.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(top = 2.dp)
+                                                )
+                                                Text(
+                                                    text = "${s.paidOrders} giao dịch VietQR · SePay đã gạch nợ",
+                                                    fontSize = 10.sp,
+                                                    color = Color(0xFFBAE6FD),
+                                                    modifier = Modifier.padding(top = 2.dp)
                                                 )
                                             }
-                                        }
-                                        Text(t.eventTitle ?: "Sự kiện", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextDark, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("Chủ vé: ${t.ownerName ?: "—"} (${t.ownerEmail ?: "***"})", fontSize = 10.sp, color = TextMuted)
-                                    }
-
-                                    if (isActive) {
-                                        Button(
-                                            onClick = {
-                                                onRequireBiometric(
-                                                    "Xác nhận Thu hồi Vé Gian lận",
-                                                    "Vô hiệu hóa vĩnh viễn vé ${t.ticketCode} & hủy mã QR động"
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color.White.copy(alpha = 0.14f),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
-                                                    scope.launch {
-                                                        try {
-                                                            val res = ApiClient.getService(context)
-                                                                .revokeTicket(t.id, RevokeTicketRequest("BTC thu hồi nghi vấn phe vé / gian lận"))
-                                                            if (res.isSuccessful && res.body()?.success == true) {
-                                                                Toast.makeText(context, "Đã thu hồi vé ${t.ticketCode}!", Toast.LENGTH_LONG).show()
-                                                                loadAll()
-                                                            } else {
-                                                                Toast.makeText(context, res.body()?.error ?: "Lỗi thu hồi", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        } catch (e: Exception) {
-                                                            if (e is kotlinx.coroutines.CancellationException) throw e
-                                                            Toast.makeText(context, "Lỗi: ${e.message}", Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Default.Memory,
+                                                        contentDescription = null,
+                                                        tint = TerminalTextEmerald,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Text(
+                                                        text = if (isAdmin) "ROOT · QR + NFC" else "ECDSA P-256",
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = Color.White
+                                                    )
                                                 }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            modifier = Modifier.height(34.dp)
+                                            }
+                                        }
+
+                                        // Quick Actions inside Hero Card
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Text("Thu hồi", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                            Button(
+                                                onClick = { showCreateEventSheet = true },
+                                                modifier = Modifier.weight(1.25f).height(44.dp),
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color.White,
+                                                    contentColor = roleDark
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 12.dp)
+                                            ) {
+                                                Icon(Icons.Default.AddCircle, null, modifier = Modifier.size(17.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Tạo sự kiện mới", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onOpenScanner("qr") },
+                                                modifier = Modifier.weight(0.9f).height(44.dp),
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.38f)),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                                contentPadding = PaddingValues(horizontal = 10.dp)
+                                            ) {
+                                                Icon(Icons.Default.QrCodeScanner, null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("Quét QR", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            if (isAdmin) {
+                                                OutlinedButton(
+                                                    onClick = { onOpenScanner("nfc") },
+                                                    modifier = Modifier.height(44.dp),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.38f)),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Nfc, contentDescription = "NFC HCE", modifier = Modifier.size(18.dp))
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
 
-                    // ================= TAB 2: TRUNG TÂM GIÁM SÁT AN NINH (SIEM AUDIT LOGS) =================
-                    2 -> {
-                        Text("Nhật ký kiểm soát an ninh", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
+                                // 2x2 KPI Telemetry Cards
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OrgKpiCard(
+                                        title = "Vé đã phát hành",
+                                        value = "${s.totalIssued}",
+                                        sub = "${s.activeTickets} vé đang hiệu lực",
+                                        icon = Icons.Default.ConfirmationNumber,
+                                        accent = Color(0xFF0F766E),
+                                        bg = MintBg,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OrgKpiCard(
+                                        title = "Đã check-in cổng",
+                                        value = "${s.checkedInTickets}",
+                                        sub = "Tỷ lệ lấp đầy $checkInPct%",
+                                        icon = Icons.Default.FactCheck,
+                                        accent = SuccessFg,
+                                        bg = SuccessBg,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OrgKpiCard(
+                                        title = "Vé đã thu hồi",
+                                        value = "${s.revokedTickets}",
+                                        sub = "Khóa mã QR động",
+                                        icon = Icons.Default.GppBad,
+                                        accent = WarningFg,
+                                        bg = WarningBg,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OrgKpiCard(
+                                        title = "Cảnh báo SIEM",
+                                        value = "${s.securityAlerts}",
+                                        sub = "Chặn Replay / Bot / HMAC",
+                                        icon = Icons.Default.Security,
+                                        accent = DangerFg,
+                                        bg = DangerBg,
+                                        onClick = { activeTab = 2 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("ALL", "CRITICAL", "HIGH", "WARNING", "INFO").forEach { sev ->
-                                val active = severityFilter == sev
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) PrimaryBlue else Color.White)
-                                        .border(1.dp, if (active) PrimaryBlue else BorderLight, RoundedCornerShape(8.dp))
-                                        .clickable { severityFilter = sev }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(sev, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (active) Color.White else TextMuted)
-                                }
-                            }
-                        }
-
-                        val filteredAudit = remember(auditLogs, severityFilter) {
-                            if (severityFilter == "ALL") auditLogs else auditLogs.filter { it.severity == severityFilter }
-                        }
-
-                        filteredAudit.forEach { log ->
-                            val (sevBg, sevFg) = when (log.severity) {
-                                "CRITICAL" -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
-                                "HIGH" -> Color(0xFFFFEDD5) to Color(0xFFC2410C)
-                                "WARNING" -> Color(0xFFFEF3C7) to Color(0xFFB45309)
-                                else -> Color(0xFFEFF6FF) to PrimaryBlue
-                            }
-                            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = log.action,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = TextDark,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Surface(shape = RoundedCornerShape(6.dp), color = sevBg) {
-                                            Text(
-                                                text = log.severity,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = sevFg,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
                                     Text(
-                                        text = "IP: ${log.ipAddress ?: "N/A"} · ${formatEventTime(log.createdAt) ?: ""}",
-                                        fontSize = 10.sp,
+                                        text = "Danh sách sự kiện (${dashboard.events.size})",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = TextDark
+                                    )
+                                    Text(
+                                        text = if (isAdmin) "Quyền đóng/mở toàn cục" else "Quản lý mở bán",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = TextMuted
                                     )
                                 }
+
+                                if (isLoading && dashboard.events.isEmpty()) {
+                                    repeat(3) { EventCardSkeleton() }
+                                } else {
+                                    dashboard.events.forEach { ev ->
+                                        val style = remember(ev.title) { posterStyleForEvent(ev.title) }
+                                        val isOpen = ev.status == "UPCOMING" || ev.status == "ONGOING"
+                                        val soldRatio = if (ev.totalTickets > 0) {
+                                            ((ev.totalTickets - ev.availableTickets).coerceAtLeast(0).toFloat() / ev.totalTickets.toFloat()).coerceIn(0f, 1f)
+                                        } else 0f
+
+                                        GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth().padding(13.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    EventCoverImage(
+                                                        url = style.imageUrl,
+                                                        modifier = Modifier.size(62.dp).clip(RoundedCornerShape(13.dp))
+                                                    )
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Surface(
+                                                                shape = RoundedCornerShape(5.dp),
+                                                                color = if (isOpen) SuccessBg else DangerBg
+                                                            ) {
+                                                                Text(
+                                                                    text = if (isOpen) "ĐANG MỞ BÁN" else "TẠM ĐÓNG",
+                                                                    fontSize = 8.sp,
+                                                                    fontWeight = FontWeight.ExtraBold,
+                                                                    color = if (isOpen) SuccessFg else DangerFg,
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = "${formatter.format(ev.ticketPrice)} ₫",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                color = roleAccent
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = ev.title,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = TextDark,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            lineHeight = 18.sp
+                                                        )
+                                                        Text(
+                                                            text = ev.location,
+                                                            fontSize = 10.sp,
+                                                            color = TextMuted,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+
+                                                // Progress bar + Action Row
+                                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    LinearProgressIndicator(
+                                                        progress = { soldRatio },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(5.dp)
+                                                            .clip(RoundedCornerShape(4.dp)),
+                                                        color = if (isOpen) roleAccent else TextSubtle,
+                                                        trackColor = Color(0xFFE2E8F0)
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Phát hành ${ev.issuedCount} · Check-in ${ev.usedCount} · Còn ${ev.availableTickets}/${ev.totalTickets}",
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = TextMuted,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                val nextStatus = if (isOpen) "CANCELLED" else "UPCOMING"
+                                                                scope.launch {
+                                                                    try {
+                                                                        val res = ApiClient.getService(context)
+                                                                            .updateEventStatus(ev.id, UpdateEventStatusRequest(nextStatus))
+                                                                        if (res.isSuccessful) {
+                                                                            Toast.makeText(
+                                                                                context,
+                                                                                if (isOpen) "Đã tạm khóa bán vé sự kiện" else "Đã mở bán lại sự kiện",
+                                                                                Toast.LENGTH_SHORT
+                                                                            ).show()
+                                                                            loadAll()
+                                                                        }
+                                                                    } catch (_: Exception) { }
+                                                                }
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                            shape = RoundedCornerShape(9.dp),
+                                                            border = BorderStroke(1.dp, if (isOpen) DangerBorder else InfoBorder),
+                                                            modifier = Modifier.height(30.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = if (isOpen) "Tạm đóng" else "Mở bán lại",
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                color = if (isOpen) DangerFg else roleAccent
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ================= TAB 1: KIỂM SOÁT & THU HỒI VÉ GIAN LẬN =================
+                            1 -> {
+                                SemanticAlertBanner(
+                                    type = AlertType.WARNING,
+                                    title = "Thu hồi Vé Tức Thì có Xác thực Sinh trắc học",
+                                    message = "Email khách được che mặt nạ (PII Masking). Mọi thao tác thu hồi vé nghi vấn đầu cơ/gian lận đều yêu cầu Vân tay/PIN và ghi vết vào nhật ký SIEM."
+                                )
+
+                                OutlinedTextField(
+                                    value = ticketSearch,
+                                    onValueChange = { ticketSearch = it },
+                                    placeholder = { Text("Tìm theo mã vé, tên sự kiện hoặc chủ vé...", fontSize = 12.sp, color = TextSubtle) },
+                                    leadingIcon = { Icon(Icons.Default.Search, null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
+                                    trailingIcon = {
+                                        if (ticketSearch.isNotEmpty()) {
+                                            IconButton(onClick = { ticketSearch = "" }) {
+                                                Icon(Icons.Default.Close, null, tint = TextMuted, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color.White,
+                                        unfocusedContainerColor = Color.White,
+                                        focusedBorderColor = roleAccent,
+                                        unfocusedBorderColor = BorderLight
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val allTickets = dashboard.recentTickets
+                                    listOf(
+                                        "ALL" to "Tất cả (${allTickets.size})",
+                                        "ACTIVE" to "Hiệu lực (${allTickets.count { it.status == "ACTIVE" }})",
+                                        "USED" to "Đã check-in (${allTickets.count { it.status == "USED" }})",
+                                        "REVOKED" to "Đã thu hồi (${allTickets.count { it.status == "REVOKED" }})"
+                                    ).forEach { (key, label) ->
+                                        val active = ticketStatusFilter == key
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (active) roleAccent else Color.White)
+                                                .border(1.dp, if (active) roleAccent else BorderLight, RoundedCornerShape(10.dp))
+                                                .clickable { ticketStatusFilter = key }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (active) Color.White else TextMuted)
+                                        }
+                                    }
+                                }
+
+                                val filteredTickets = remember(dashboard.recentTickets, ticketSearch, ticketStatusFilter) {
+                                    val q = ticketSearch.trim().lowercase()
+                                    dashboard.recentTickets.filter { t ->
+                                        val matchStatus = ticketStatusFilter == "ALL" || t.status == ticketStatusFilter
+                                        val matchQuery = q.isEmpty() ||
+                                            t.ticketCode.lowercase().contains(q) ||
+                                            (t.eventTitle?.lowercase()?.contains(q) == true) ||
+                                            (t.ownerName?.lowercase()?.contains(q) == true)
+                                        matchStatus && matchQuery
+                                    }
+                                }
+
+                                if (filteredTickets.isEmpty()) {
+                                    GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(26.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Default.ConfirmationNumber, null, tint = TextSubtle, modifier = Modifier.size(32.dp))
+                                            Text("Không có vé nào khớp bộ lọc", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextDark)
+                                            Text("Thử đổi từ khóa tìm kiếm hoặc chọn bộ lọc trạng thái khác.", fontSize = 11.sp, color = TextMuted)
+                                        }
+                                    }
+                                } else {
+                                    filteredTickets.forEach { t ->
+                                        val isActive = t.status == "ACTIVE"
+                                        GlassCard(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(16.dp),
+                                            borderColor = if (t.status == "REVOKED") DangerBorder else BorderLight
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(13.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(
+                                                            when (t.status) {
+                                                                "ACTIVE" -> SuccessBg
+                                                                "USED" -> Color(0xFFF1F5F9)
+                                                                else -> DangerBg
+                                                            }
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = when (t.status) {
+                                                            "ACTIVE" -> Icons.Default.VerifiedUser
+                                                            "USED" -> Icons.Default.DoneAll
+                                                            else -> Icons.Default.GppBad
+                                                        },
+                                                        contentDescription = null,
+                                                        tint = when (t.status) {
+                                                            "ACTIVE" -> SuccessFg
+                                                            "USED" -> TextMuted
+                                                            else -> DangerFg
+                                                        },
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = t.ticketCode,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = TextDark
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = when (t.status) {
+                                                                "ACTIVE" -> SuccessBg
+                                                                "USED" -> Color(0xFFF1F5F9)
+                                                                else -> DangerBg
+                                                            }
+                                                        ) {
+                                                            Text(
+                                                                text = when (t.status) {
+                                                                    "ACTIVE" -> "HIỆU LỰC"
+                                                                    "USED" -> "ĐÃ DÙNG"
+                                                                    "REVOKED" -> "ĐÃ THU HỒI"
+                                                                    else -> t.status
+                                                                },
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                color = when (t.status) {
+                                                                    "ACTIVE" -> SuccessFg
+                                                                    "USED" -> TextMuted
+                                                                    else -> DangerFg
+                                                                },
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = t.eventTitle ?: "Sự kiện",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = TextDark,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${t.ownerName ?: "—"} (${t.ownerEmail ?: "***"}) · ${formatEventTime(t.issuedAt) ?: ""}",
+                                                        fontSize = 10.sp,
+                                                        color = TextMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+
+                                                if (isActive) {
+                                                    Button(
+                                                        onClick = { pendingRevokeTicket = t },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = DangerFg),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Text("Thu hồi", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ================= TAB 2: TRUNG TÂM GIÁM SÁT AN NINH (SIEM & ADMIN POSTURE) =================
+                            2 -> {
+                                if (isAdmin) {
+                                    CryptoTerminalBox(
+                                        title = "Admin Root Security Posture · Zero-Trust",
+                                        badgeText = "ALL LAYERS ACTIVE",
+                                        badgeColor = TerminalTextEmerald,
+                                        lines = listOf(
+                                            "HARDWARE KEYSTORE" to hwSecurityLevel,
+                                            "TICKET SIGNATURE" to "ECDSA P-256 (secp256r1) + Dynamic QR TOTP 30s",
+                                            "DATA AT REST" to "AES-256-GCM Vault + EncryptedSharedPreferences (SIV/GCM)",
+                                            "PAYMENT GATEWAY" to "VietQR EMVCo + SePay Fail-Closed HMAC-SHA256",
+                                            "RBAC PRIVILEGE" to "ADMIN: Full Event Ops + Revocation + SIEM + QR & NFC Gate"
+                                        )
+                                    )
+                                } else {
+                                    SemanticAlertBanner(
+                                        type = AlertType.INFO,
+                                        title = "Trung tâm Giám sát An ninh (SIEM)",
+                                        message = "Theo dõi thời gian thực các hành vi bất thường: Replay Attack tại cổng, giả mạo chữ ký Webhook SePay, vượt hạn mức đầu cơ vé và đăng nhập sai nhiều lần."
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Nhật ký kiểm toán bảo mật",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = TextDark
+                                    )
+                                    Text(
+                                        text = "${auditLogs.size} bản ghi gần nhất",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextMuted
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        "ALL" to "Tất cả (${auditLogs.size})",
+                                        "CRITICAL" to "CRITICAL (${auditLogs.count { it.severity == "CRITICAL" }})",
+                                        "HIGH" to "HIGH (${auditLogs.count { it.severity == "HIGH" }})",
+                                        "WARNING" to "WARNING (${auditLogs.count { it.severity == "WARNING" }})",
+                                        "INFO" to "INFO (${auditLogs.count { it.severity == "INFO" }})"
+                                    ).forEach { (sev, label) ->
+                                        val active = severityFilter == sev
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (active) roleAccent else Color.White)
+                                                .border(1.dp, if (active) roleAccent else BorderLight, RoundedCornerShape(10.dp))
+                                                .clickable { severityFilter = sev }
+                                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (active) Color.White else TextMuted)
+                                        }
+                                    }
+                                }
+
+                                val filteredAudit = remember(auditLogs, severityFilter) {
+                                    if (severityFilter == "ALL") auditLogs else auditLogs.filter { it.severity == severityFilter }
+                                }
+
+                                if (filteredAudit.isEmpty()) {
+                                    GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(26.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Default.Shield, null, tint = AccentMint, modifier = Modifier.size(34.dp))
+                                            Text("Không có cảnh báo mức $severityFilter", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextDark)
+                                            Text("Hệ thống đang vận hành an toàn, chưa ghi nhận sự kiện thuộc nhóm này.", fontSize = 11.sp, color = TextMuted)
+                                        }
+                                    }
+                                } else {
+                                    filteredAudit.forEach { log ->
+                                        val (sevBg, sevFg, sevBorder) = when (log.severity) {
+                                            "CRITICAL" -> Triple(DangerBg, Color(0xFFB91C1C), DangerBorder)
+                                            "HIGH" -> Triple(Color(0xFFFFEDD5), Color(0xFFC2410C), Color(0xFFFED7AA))
+                                            "WARNING" -> Triple(WarningBg, WarningFg, WarningBorder)
+                                            else -> Triple(InfoBg, PrimaryBlue, InfoBorder)
+                                        }
+                                        val detailText = remember(log.details) {
+                                            log.details?.toString()?.takeIf { it.isNotBlank() && it != "null" && it != "{}" }
+                                        }
+
+                                        GlassCard(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(15.dp),
+                                            borderColor = if (log.severity == "CRITICAL" || log.severity == "HIGH") sevBorder else BorderLight
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(13.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .clip(CircleShape)
+                                                                .background(sevFg)
+                                                        )
+                                                        Text(
+                                                            text = log.action,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = TextDark,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Surface(shape = RoundedCornerShape(6.dp), color = sevBg) {
+                                                        Text(
+                                                            text = log.severity,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = sevFg,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "IP nguồn: ${log.ipAddress ?: "N/A"} · ${formatEventTime(log.createdAt) ?: ""}",
+                                                    fontSize = 10.sp,
+                                                    color = TextMuted
+                                                )
+                                                if (detailText != null) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(Color(0xFFF8FAFC))
+                                                            .border(1.dp, BorderLight, RoundedCornerShape(8.dp))
+                                                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = detailText,
+                                                            fontSize = 10.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = TextMuted,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
                 }
 
                 Spacer(Modifier.height(92.dp))
@@ -428,6 +964,94 @@ fun OrganizerDashboardScreen(
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
+    }
+
+    // Revoke Ticket Reason & Biometric Confirmation Dialog
+    pendingRevokeTicket?.let { target ->
+        var selectedReason by remember(target.id) { mutableStateOf("Nghi vấn phe vé / đầu cơ chợ đen") }
+        val reasons = listOf(
+            "Nghi vấn phe vé / đầu cơ chợ đen",
+            "Phát hiện hành vi gian lận thanh toán",
+            "Yêu cầu khóa khẩn cấp từ chủ sở hữu"
+        )
+        AlertDialog(
+            onDismissRequest = { pendingRevokeTicket = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = Color.White,
+            title = {
+                Text(
+                    text = "Thu hồi vé ${target.ticketCode}?",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextDark
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Chọn lý do ghi vào nhật ký kiểm toán SIEM trước khi xác thực sinh trắc học:",
+                        fontSize = 12.sp,
+                        color = TextMuted
+                    )
+                    reasons.forEach { r ->
+                        val active = selectedReason == r
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) DangerBg else Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, if (active) DangerFg else BorderLight),
+                            onClick = { selectedReason = r },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = r,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) DangerFg else TextDark,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRevokeTicket = null }) {
+                    Text("Hủy", color = TextMuted, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val ticketToRevoke = target
+                        val reasonText = "${if (isAdmin) "[ADMIN]" else "[BTC]"} $selectedReason"
+                        pendingRevokeTicket = null
+                        onRequireBiometric(
+                            "Xác nhận Thu hồi Vé Gian lận",
+                            "Vô hiệu hóa vĩnh viễn vé ${ticketToRevoke.ticketCode}"
+                        ) {
+                            scope.launch {
+                                try {
+                                    val res = ApiClient.getService(context)
+                                        .revokeTicket(ticketToRevoke.id, RevokeTicketRequest(reasonText))
+                                    if (res.isSuccessful && res.body()?.success == true) {
+                                        Toast.makeText(context, "Đã thu hồi vé ${ticketToRevoke.ticketCode}!", Toast.LENGTH_LONG).show()
+                                        loadAll()
+                                    } else {
+                                        Toast.makeText(context, res.body()?.error ?: "Lỗi thu hồi", Toast.LENGTH_SHORT).show()
+                                    }
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
+                                    Toast.makeText(context, "Lỗi: ${e.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerFg),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Xác thực & Thu hồi", fontWeight = FontWeight.ExtraBold)
+                }
+            }
+        )
     }
 
     if (showLogoutConfirmation) {
@@ -462,10 +1086,24 @@ fun OrganizerDashboardScreen(
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 32.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Tạo sự kiện mới", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.EventAvailable, null, tint = roleAccent, modifier = Modifier.size(22.dp))
+                    Text("Phát hành sự kiện mới", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
+                }
+                Text(
+                    text = "Vé bán ra sẽ tự động được gắn chữ ký số ECDSA P-256 của máy chủ và sinh hạt giống QR TOTP 30s.",
+                    fontSize = 11.sp,
+                    color = TextMuted
+                )
                 OutlinedTextField(
                     value = evTitle, onValueChange = { evTitle = it },
                     label = { Text("Tên sự kiện / Concert") },
@@ -480,7 +1118,7 @@ fun OrganizerDashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = evPrice, onValueChange = { evPrice = it.filter { c -> c.isDigit() } },
-                        label = { Text("Giá vé (VND)") },
+                        label = { Text("Giá vé gốc (VND)") },
                         singleLine = true, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)
                     )
                     OutlinedTextField(
@@ -501,7 +1139,7 @@ fun OrganizerDashboardScreen(
                                 val res = ApiClient.getService(context).createEvent(
                                     CreateEventRequest(
                                         title = evTitle.trim(),
-                                        description = "[CONCERT] Sự kiện mới phát hành trực tiếp từ cổng Ban Tổ Chức, bảo vệ chống vé giả.",
+                                        description = "[CONCERT] Sự kiện phát hành trực tiếp từ cổng Quản Trị, bảo vệ chống vé giả bằng chữ ký ECDSA P-256.",
                                         location = evLocation.trim(),
                                         startTime = "2026-12-30T19:30:00",
                                         endTime = "2026-12-30T23:00:00",
@@ -527,7 +1165,7 @@ fun OrganizerDashboardScreen(
                     enabled = !isCreating,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                    colors = ButtonDefaults.buttonColors(containerColor = roleAccent)
                 ) {
                     if (isCreating) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp))
                     else Text("Phát hành sự kiện ngay", fontWeight = FontWeight.ExtraBold)
@@ -538,11 +1176,63 @@ fun OrganizerDashboardScreen(
 }
 
 @Composable
-private fun OrgKpiCard(title: String, value: String, accent: Color, modifier: Modifier = Modifier) {
-    GlassCard(modifier = modifier, shape = RoundedCornerShape(15.dp)) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
-            Text(value, fontSize = 17.sp, fontWeight = FontWeight.Black, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun OrgKpiCard(
+    title: String,
+    value: String,
+    sub: String,
+    icon: ImageVector,
+    accent: Color,
+    bg: Color,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(bg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(19.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = value,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = title,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextDark,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = sub,
+                    fontSize = 9.sp,
+                    color = TextSubtle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

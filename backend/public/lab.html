@@ -3,148 +3,803 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SecureTicket PC Security & Red-Team Lab</title>
+  <title>SecureTicket — Trung tâm Mô phỏng &amp; Điều khiển Bảo mật Android (Interactive Security Lab)</title>
   <style>
     :root {
-      --bg: #0b1120;
-      --card: #111827;
-      --border: #1f2937;
-      --text: #e5e7eb;
-      --muted: #9ca3af;
+      --bg-deep: #050914;
+      --bg-panel: #0b1324;
+      --bg-card: #101b33;
+      --bg-card-hover: #162544;
+      --bg-input: #070d1a;
+      --border: #1d2f52;
+      --border-bright: #2f4d85;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
       --blue: #3b82f6;
+      --cyan: #22d3ee;
       --emerald: #10b981;
-      --red: #ef4444;
+      --emerald-bg: rgba(16, 185, 129, 0.14);
       --amber: #f59e0b;
-      --cyan: #38bdf8;
+      --amber-bg: rgba(245, 158, 11, 0.15);
+      --rose: #f43f5e;
+      --rose-bg: rgba(244, 63, 94, 0.15);
+      --purple: #a855f7;
+      --purple-bg: rgba(168, 85, 247, 0.16);
+      --radius-lg: 16px;
+      --radius-md: 11px;
+      --radius-sm: 8px;
+      --ui-scale: 1;
     }
+
+    body.projector-mode {
+      zoom: 1.12;
+    }
+
     * { box-sizing: border-box; }
+
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      padding: 24px;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 10% 0%, rgba(37, 99, 235, 0.18), transparent 34%),
+        radial-gradient(circle at 90% 5%, rgba(16, 185, 129, 0.13), transparent 32%),
+        radial-gradient(circle at 50% 100%, rgba(168, 85, 247, 0.10), transparent 40%),
+        var(--bg-deep);
+      color: var(--text-main);
+      min-height: 100vh;
+      line-height: 1.5;
     }
-    .container { max-width: 1100px; margin: 0 auto; display: grid; gap: 18px; }
-    header {
-      display: flex; justify-content: space-between; align-items: center;
-      border-bottom: 1px solid var(--border); padding-bottom: 14px;
+
+    /* TOP COMMAND BAR */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(16px);
+      background: rgba(5, 9, 20, 0.88);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 22px;
     }
-    h1 { margin: 0; font-size: 20px; }
-    .subtitle { color: var(--cyan); font-size: 12px; font-weight: 600; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
-    .card {
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px;
+
+    .topbar-inner {
+      max-width: 1540px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
     }
-    .card h2 { margin: 0; font-size: 14px; color: #f8fafc; }
-    .desc { font-size: 12px; color: var(--muted); margin: 0; }
-    label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 4px; }
-    input {
-      width: 100%; padding: 8px 10px; border-radius: 8px;
-      border: 1px solid var(--border); background: #0f172a; color: var(--text); font-size: 13px;
+
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-shield {
+      width: 42px; height: 42px; border-radius: 12px;
+      background: linear-gradient(135deg, #2563eb, #06b6d4);
+      display: grid; place-items: center;
+      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.45);
+      font-weight: 900; font-size: 17px; color: #fff; flex-shrink: 0;
     }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; }
-    button {
-      cursor: pointer; border: 0; border-radius: 8px; padding: 9px 12px;
-      font-size: 12px; font-weight: 700; color: white; background: var(--blue);
+    .brand h1 { margin: 0; font-size: 17.5px; font-weight: 800; letter-spacing: -0.3px; }
+    .brand-sub { font-size: 11.5px; color: var(--cyan); font-weight: 600; }
+
+    .topbar-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+
+    .pill-status {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6.5px 12px; border-radius: 999px;
+      background: var(--bg-card); border: 1px solid var(--border-bright);
+      font-size: 11.5px; font-weight: 700;
     }
-    button.emerald { background: var(--emerald); color: #052e16; }
-    button.danger { background: #7f1d1d; border: 1px solid var(--red); color: #fecaca; }
-    button.secondary { background: #1e293b; border: 1px solid #334155; }
-    pre {
-      margin: 0; background: #050a14; border: 1px solid var(--border);
-      border-radius: 10px; padding: 18px;
-      color: var(--cyan);
-      font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      min-height: 420px; max-height: min(65vh, 720px);
-      overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap;
+
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
+    .dot.online { background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
+    .dot.phone  { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+
+    .btn-hero {
+      background: linear-gradient(135deg, #059669, #10b981);
+      color: #022c22; font-weight: 800; border: 0;
+      border-radius: 10px; padding: 9px 14px; font-size: 12px;
+      cursor: pointer; transition: all 0.15s ease;
+      box-shadow: 0 6px 20px rgba(16, 185, 129, 0.32);
     }
-    @media (max-width: 640px) {
-      body { padding: 16px; }
-      pre { min-height: 320px; max-height: 60vh; padding: 14px; font-size: 12px; }
+    .btn-hero:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn-hero:disabled { opacity: 0.55; cursor: wait; transform: none; }
+
+    /* MAIN 2-COLUMN WORKSPACE */
+    .workspace {
+      max-width: 1540px;
+      margin: 0 auto;
+      padding: 18px 22px 36px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(450px, 0.88fr);
+      gap: 18px;
+      align-items: start;
     }
-    .pill {
-      display: inline-block; padding: 3px 8px; border-radius: 999px;
-      font-size: 11px; font-weight: 700; background: #1e293b; color: var(--emerald);
+
+    @media (max-width: 1150px) {
+      .workspace { grid-template-columns: 1fr; }
+      .log-dock { position: static !important; max-height: 760px !important; }
     }
+
+    .controls-col { display: flex; flex-direction: column; gap: 16px; }
+
+    /* Pillar Filter Bar */
+    .pillar-bar {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+      background: var(--bg-panel); padding: 6px;
+      border-radius: 13px; border: 1px solid var(--border);
+    }
+    @media (max-width: 720px) { .pillar-bar { grid-template-columns: repeat(2, 1fr); } }
+
+    .pillar-tab {
+      background: transparent; color: var(--text-muted);
+      border: 1px solid transparent; border-radius: 9px;
+      padding: 8.5px 8px; font-size: 11.5px; font-weight: 700;
+      cursor: pointer; transition: all 0.15s ease; text-align: center;
+    }
+    .pillar-tab:hover { color: #fff; background: rgba(255,255,255,0.04); }
+    .pillar-tab.active {
+      background: var(--bg-card); color: #fff;
+      border-color: var(--blue); box-shadow: 0 4px 14px rgba(59,130,246,0.22);
+    }
+
+    .panel-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 17px 18px;
+      display: flex; flex-direction: column; gap: 13px;
+    }
+
+    .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .card-title { margin: 0; font-size: 15px; font-weight: 800; color: #f8fafc; }
+    .card-desc { margin: 3px 0 0; font-size: 12px; color: var(--text-muted); }
+
+    .pillar-tag {
+      font-size: 10px; font-weight: 800; letter-spacing: 0.5px;
+      padding: 3px 8px; border-radius: 6px; text-transform: uppercase; white-space: nowrap;
+    }
+    .tag-sync { background: rgba(34,211,238,0.15); color: var(--cyan); border: 1px solid rgba(34,211,238,0.35); }
+    .tag-data { background: var(--emerald-bg); color: #34d399; border: 1px solid rgba(16,185,129,0.35); }
+    .tag-auth { background: rgba(59,130,246,0.16); color: #60a5fa; border: 1px solid rgba(59,130,246,0.35); }
+    .tag-rbac { background: var(--purple-bg); color: #c084fc; border: 1px solid rgba(168,85,247,0.35); }
+
+    /* Sync Toggle Banner */
+    .sync-banner {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+      background: linear-gradient(90deg, rgba(6,182,212,0.13), rgba(37,99,235,0.09));
+      border: 1px solid rgba(34,211,238,0.32);
+      border-radius: var(--radius-md);
+      padding: 10px 13px;
+    }
+    .sync-banner-info b { font-size: 12.5px; color: #fff; display: block; }
+    .sync-banner-info span { font-size: 11px; color: #cbd5e1; }
+
+    .switch-wrap {
+      display: inline-flex; align-items: center; gap: 8px;
+      cursor: pointer; user-select: none; font-size: 12px; font-weight: 800; color: var(--cyan);
+    }
+    .switch-wrap input { width: 17px; height: 17px; accent-color: var(--emerald); cursor: pointer; }
+
+    /* Connected Android Device Telemetry Box */
+    .device-twin-strip {
+      display: flex; gap: 9px; flex-wrap: wrap;
+      background: var(--bg-input); border: 1px dashed var(--border-bright);
+      border-radius: var(--radius-md); padding: 9px 12px; align-items: center; font-size: 11.5px;
+    }
+    .device-badge {
+      display: inline-flex; align-items: center; gap: 7px;
+      background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35);
+      color: #6ee7b7; padding: 4px 10px; border-radius: 8px; font-weight: 700;
+      font-family: Consolas, monospace; font-size: 11px;
+    }
+
+    /* Persona Role Selector Grid */
+    .persona-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+      gap: 8px;
+    }
+
+    .persona-btn {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius-md); padding: 10px 11px;
+      text-align: left; cursor: pointer; color: var(--text-main);
+      transition: all 0.15s ease; display: flex; flex-direction: column; gap: 4px;
+    }
+    .persona-btn:hover { background: var(--bg-card-hover); border-color: var(--border-bright); transform: translateY(-1px); }
+    .persona-btn.selected {
+      border-color: var(--cyan);
+      background: linear-gradient(180deg, rgba(34,211,238,0.14), rgba(37,99,235,0.10));
+      box-shadow: 0 0 0 1px var(--cyan);
+    }
+    .persona-top { display: flex; justify-content: space-between; align-items: center; gap: 5px; }
+    .role-pill { font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 5px; font-family: Consolas, monospace; }
+    .role-CUSTOMER  { background: rgba(56,189,248,0.16); color: #38bdf8; }
+    .role-STAFF     { background: var(--emerald-bg); color: #34d399; }
+    .role-ORGANIZER { background: var(--amber-bg); color: #fbbf24; }
+    .role-ADMIN     { background: var(--purple-bg); color: #c084fc; }
+    .persona-name { font-size: 12.5px; font-weight: 800; color: #fff; }
+    .persona-mail { font-size: 10.5px; color: var(--text-muted); font-family: Consolas, monospace; overflow: hidden; text-overflow: ellipsis; }
+    .persona-note { font-size: 10px; color: var(--text-dim); }
+
+    /* Sub-box / Workbench Panels inside Cards */
+    .workbench {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px 13px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .wb-title {
+      font-size: 12.5px; font-weight: 800; color: var(--cyan);
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 8px; }
+    @media (max-width: 680px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+    label { display: block; font-size: 10.5px; font-weight: 700; color: var(--text-muted); margin-bottom: 3px; }
+    input, textarea {
+      width: 100%; padding: 8px 10px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border); background: #0b1428;
+      color: var(--text-main); font-size: 12px; outline: none;
+      font-family: inherit;
+    }
+    input.mono, textarea.mono { font-family: Consolas, Menlo, monospace; font-size: 11.5px; }
+    input:focus, textarea:focus { border-color: var(--blue); }
+    input.tampered { border-color: var(--rose) !important; background: rgba(244,63,94,0.12) !important; color: #fda4af !important; }
+
+    .verdict-banner {
+      padding: 8px 11px; border-radius: 8px; font-size: 12px; font-weight: 700;
+      font-family: Consolas, monospace;
+    }
+    .verdict-ok  { background: var(--emerald-bg); border: 1px solid rgba(16,185,129,0.4); color: #6ee7b7; }
+    .verdict-bad { background: var(--rose-bg); border: 1px solid rgba(244,63,94,0.45); color: #fda4af; }
+
+    /* Buttons */
+    .btn-row { display: flex; flex-wrap: wrap; gap: 7px; }
+    button.btn {
+      cursor: pointer; border-radius: var(--radius-sm);
+      padding: 8px 11px; font-size: 11.5px; font-weight: 700;
+      border: 1px solid transparent; transition: all 0.14s ease;
+      color: #fff; background: var(--blue);
+    }
+    button.btn:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    button.btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+    button.btn-secondary { background: var(--bg-card); border-color: var(--border-bright); color: #e2e8f0; }
+    button.btn-cyan      { background: rgba(6,182,212,0.18); border-color: rgba(34,211,238,0.45); color: #67e8f9; }
+    button.btn-emerald   { background: rgba(16,185,129,0.18); border-color: rgba(16,185,129,0.45); color: #6ee7b7; }
+    button.btn-amber     { background: rgba(245,158,11,0.17); border-color: rgba(245,158,11,0.45); color: #fcd34d; }
+    button.btn-danger    { background: rgba(244,63,94,0.16); border-color: rgba(244,63,94,0.45); color: #fda4af; }
+    button.btn-purple    { background: rgba(168,85,247,0.18); border-color: rgba(168,85,247,0.45); color: #d8b4fe; }
+
+    /* JWT Strip */
+    .jwt-box {
+      background: var(--bg-input); border: 1px solid var(--border);
+      border-radius: var(--radius-md); padding: 9px 12px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+    }
+    @media (max-width: 640px) { .jwt-box { grid-template-columns: repeat(2, 1fr); } }
+    .jwt-kv span { display: block; font-size: 9.5px; color: var(--text-dim); text-transform: uppercase; font-weight: 800; }
+    .jwt-kv strong { font-family: Consolas, monospace; color: var(--cyan); font-size: 11.5px; }
+
+    /* Live TOTP Bar & NFC APDU Steps */
+    .totp-live-box {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      background: #0a1428; border: 1px solid var(--border); border-radius: 9px; padding: 9px 12px;
+    }
+    .totp-code { font-family: Consolas, monospace; font-size: 16px; font-weight: 900; color: #34d399; letter-spacing: 1px; }
+    .totp-bar-track { width: 140px; height: 7px; background: #1e293b; border-radius: 99px; overflow: hidden; }
+    .totp-bar-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.4s linear; }
+
+    .apdu-steps { display: flex; flex-direction: column; gap: 6px; }
+    .apdu-step {
+      background: #0b152b; border: 1px solid var(--border); border-left: 3px solid var(--cyan);
+      border-radius: 7px; padding: 7px 10px; font-size: 11px;
+    }
+    .apdu-step.fail { border-left-color: var(--rose); background: rgba(244,63,94,0.07); }
+    .apdu-step-head { display: flex; justify-content: space-between; font-weight: 700; color: #e2e8f0; }
+    .apdu-hex { font-family: Consolas, monospace; color: #93c5fd; margin: 2px 0; word-break: break-all; }
+    .apdu-res { color: #6ee7b7; font-weight: 600; }
+    .apdu-step.fail .apdu-res { color: #fda4af; }
+
+    /* RBAC 4x4 Matrix Table */
+    .rbac-matrix {
+      width: 100%; border-collapse: collapse; font-size: 11.5px;
+      background: var(--bg-input); border-radius: var(--radius-md);
+      overflow: hidden; border: 1px solid var(--border);
+    }
+    .rbac-matrix th, .rbac-matrix td {
+      padding: 7px 8px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); text-align: center;
+    }
+    .rbac-matrix th:first-child, .rbac-matrix td:first-child { text-align: left; font-weight: 700; }
+    .rbac-matrix th { background: rgba(30,47,82,0.5); color: #cbd5e1; font-size: 10.5px; }
+    .status-pill {
+      display: inline-block; padding: 2px 7px; border-radius: 999px;
+      font-size: 10px; font-weight: 800; font-family: Consolas, monospace;
+    }
+    .st-allow { background: var(--emerald-bg); color: #34d399; border: 1px solid rgba(16,185,129,0.35); }
+    .st-deny  { background: var(--rose-bg); color: #fb7185; border: 1px solid rgba(244,63,94,0.35); }
+    .st-wait  { background: rgba(148,163,184,0.12); color: var(--text-muted); }
+
+    /* RIGHT COLUMN: CUSTOM LOG CONSOLE */
+    .log-dock {
+      position: sticky; top: 76px;
+      background: var(--bg-panel); border: 1px solid var(--border);
+      border-radius: var(--radius-lg); display: flex; flex-direction: column;
+      max-height: calc(100vh - 96px); overflow: hidden;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48);
+    }
+    .log-header {
+      padding: 14px 15px 11px; border-bottom: 1px solid var(--border);
+      background: rgba(7, 13, 26, 0.82); display: flex; flex-direction: column; gap: 9px;
+    }
+    .log-title-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .log-title { margin: 0; font-size: 14px; font-weight: 800; }
+
+    .telemetry-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+    .metric-tile { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
+    .metric-tile small { display: block; font-size: 9.5px; color: var(--text-dim); font-weight: 800; }
+    .metric-tile b { font-size: 13.5px; font-family: Consolas, monospace; color: #fff; }
+    .metric-tile.emerald b { color: #34d399; }
+    .metric-tile.cyan b    { color: var(--cyan); }
+    .metric-tile.rose b    { color: #fb7185; }
+
+    .log-toolbar { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+    .filter-chip {
+      background: var(--bg-card); border: 1px solid var(--border);
+      color: var(--text-muted); border-radius: 999px;
+      padding: 3.5px 9px; font-size: 10.5px; font-weight: 700; cursor: pointer;
+    }
+    .filter-chip.active { background: rgba(59,130,246,0.22); border-color: var(--blue); color: #fff; }
+    .log-search { flex: 1; min-width: 110px; padding: 4.5px 9px; font-size: 11px; border-radius: 999px; }
+
+    .log-stream { padding: 12px 13px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+    .log-empty { text-align: center; padding: 42px 18px; color: var(--text-dim); font-size: 12px; }
+
+    .log-entry {
+      background: #070d1b; border: 1px solid var(--border);
+      border-left: 4px solid var(--blue); border-radius: 11px;
+      padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+      animation: slideIn 0.18s ease-out;
+    }
+    @keyframes slideIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+    .log-entry.kind-defense { border-left-color: var(--emerald); background: linear-gradient(90deg, rgba(16,185,129,0.07), #070d1b 40%); }
+    .log-entry.kind-success { border-left-color: var(--cyan); }
+    .log-entry.kind-warn    { border-left-color: var(--amber); }
+    .log-entry.kind-error   { border-left-color: var(--rose); background: linear-gradient(90deg, rgba(244,63,94,0.08), #070d1b 40%); }
+    .log-entry.kind-siem    { border-left-color: var(--purple); }
+
+    .log-meta { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .log-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .l-badge { font-size: 9.5px; font-weight: 800; padding: 2px 6.5px; border-radius: 5px; font-family: Consolas, monospace; }
+    .lb-cat     { background: #162544; color: #93c5fd; }
+    .lb-defense { background: var(--emerald-bg); color: #34d399; border: 1px solid rgba(16,185,129,0.35); }
+    .lb-ok      { background: rgba(34,211,238,0.14); color: var(--cyan); }
+    .lb-http-4xx{ background: var(--rose-bg); color: #fda4af; }
+    .lb-http-2xx{ background: var(--emerald-bg); color: #6ee7b7; }
+    .lb-siem    { background: var(--purple-bg); color: #d8b4fe; }
+    .log-time   { font-size: 10.5px; font-family: Consolas, monospace; color: var(--text-dim); }
+    .log-headline { font-size: 12.5px; font-weight: 800; color: #f8fafc; }
+    .log-endpoint { font-family: Consolas, monospace; font-size: 10.5px; color: #94a3b8; }
+    .log-explain {
+      font-size: 11px; color: #cbd5e1;
+      background: rgba(30,47,82,0.34); border-radius: 7px;
+      padding: 5.5px 8.5px; border: 1px solid rgba(47,77,133,0.42);
+    }
+    .log-json-wrap { position: relative; }
+    .log-json {
+      margin: 0; background: #040811; border: 1px solid #14213d;
+      border-radius: 8px; padding: 8px 10px;
+      font: 11px/1.52 Consolas, Menlo, monospace; color: #cbd5e1;
+      max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .j-key  { color: #7dd3fc; }
+    .j-str  { color: #86efac; }
+    .j-num  { color: #fcd34d; }
+    .j-bool { color: #f472b6; }
+    .j-null { color: #94a3b8; font-style: italic; }
+    .copy-mini {
+      position: absolute; top: 5px; right: 5px;
+      background: rgba(30,41,59,0.88); border: 1px solid var(--border);
+      color: var(--text-muted); font-size: 9.5px; padding: 2px 6px; border-radius: 5px; cursor: pointer;
+    }
+    .copy-mini:hover { color: #fff; border-color: var(--blue); }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
-  <div class="container">
-    <header>
-      <div>
-        <h1>SecureTicket — PC Security &amp; Red-Team Lab</h1>
-        <div class="subtitle">Offloaded from Mobile App · Live Backend Cryptographic &amp; Attack Console</div>
-      </div>
-      <span id="sessionBadge" class="pill">Chưa đăng nhập</span>
-    </header>
 
-    <div class="grid">
-      <div class="card">
-        <h2>1. Phiên Kiểm thử (Auth Session)</h2>
-        <p class="desc">Đăng nhập tài khoản để lấy JWT cho các bài test Red-Team &amp; Webhook.</p>
+  <!-- TOP COMMAND BAR -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-shield">ST</div>
         <div>
-          <label>Email</label>
-          <input id="emailInput" value="customer@secureticket.com" />
-        </div>
-        <div>
-          <label>Password</label>
-          <input id="passwordInput" type="password" value="SecureTicket@2026" />
-        </div>
-        <div class="row">
-          <button id="btnLogin">Đăng nhập Lab</button>
-          <button id="btnLoadKey" class="secondary">Xem Server ECDSA Key</button>
+          <h1>SecureTicket — Interactive Security &amp; Mobile Sync Lab</h1>
+          <div class="brand-sub">Đồng bộ App Android trực tiếp · Mô phỏng Mật mã AES-GCM / ECDSA · NFC HCE APDU · Ma trận RBAC 4×4</div>
         </div>
       </div>
 
-      <div class="card">
-        <h2>2. SePay HMAC-SHA256 Webhook Sandbox</h2>
-        <p class="desc">Giả lập ngân hàng gửi Webhook có chữ ký HMAC-SHA256 cho đơn PENDING trên điện thoại.</p>
-        <div>
-          <label>Order Code (6 số trên màn hình VietQR)</label>
-          <input id="orderCodeInput" placeholder="VD: 482910" />
+      <div class="topbar-actions">
+        <div class="pill-status" title="Trạng thái điện thoại / máy ảo Android đang mở App">
+          <span id="phoneSyncDot" class="dot"></span>
+          <span id="phoneSyncLabel">📱 App Android: Đang lắng nghe kết nối...</span>
         </div>
-        <div class="row">
-          <button id="btnMyOrders" class="secondary">Tải đơn PENDING</button>
-          <button id="btnValidWebhook" class="emerald">Gửi Webhook Hợp lệ (200)</button>
-          <button id="btnInvalidWebhook" class="danger">Giả mạo HMAC (401)</button>
+        <div class="pill-status">
+          <span id="sessionDot" class="dot"></span>
+          <span id="sessionBadge">Web Lab: Chưa đăng nhập</span>
         </div>
-      </div>
-
-      <div class="card">
-        <h2>3. Dual-Token Rotation &amp; Reuse Detector</h2>
-        <p class="desc">Dùng tài khoản phụ để xoay vòng RT1→RT2 rồi phát lại RT1 nhằm kích hoạt khóa phiên 403.</p>
-        <div class="row">
-          <button id="btnRotateToken">Xoay vòng Token Hợp lệ</button>
-          <button id="btnReuseAttack" class="danger">Mô phỏng Đánh cắp &amp; Dùng lại RT1</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>4. Live 5-Attack Red-Team Simulator</h2>
-        <p class="desc">Bắn request tấn công thật tới Backend API và quan sát cơ chế phòng thủ.</p>
-        <div class="row">
-          <button id="btnAtk1" class="danger">1. Bot cURL không TEE (403)</button>
-          <button id="btnAtk2" class="danger">2. Replay Nonce (403)</button>
-          <button id="btnAtk3" class="danger">3. Tampered HMAC (401)</button>
-          <button id="btnAtk4" class="danger">4. Forged QR Gate (400/404)</button>
-          <button id="btnAtk5" class="secondary">5. Anti-Scalping Quota (Max 6)</button>
-        </div>
+        <button id="btnProjectorMode" class="btn btn-secondary" style="padding:7px 11px;">🔍 Chữ lớn (Máy chiếu)</button>
+        <button id="btnRunFullDemo" class="btn-hero">⚡ Chạy Tự động 10 Kịch bản Bảo mật</button>
       </div>
     </div>
+  </header>
 
-    <div class="card">
-      <div class="row" style="justify-content: space-between; align-items: center;">
-        <h2>Console Output &amp; SIEM Audit Logs</h2>
-        <div class="row">
-          <button id="btnAuditLogs" class="secondary">Tải SIEM Audit Logs (Organizer)</button>
-          <button id="btnClearLog" class="secondary">Xóa Console</button>
+  <!-- MAIN 2-COLUMN WORKSPACE -->
+  <main class="workspace">
+
+    <!-- LEFT COLUMN: SIMULATION WORKBENCHES -->
+    <section class="controls-col">
+
+      <!-- Pillar Navigation -->
+      <div class="pillar-bar">
+        <button class="pillar-tab active" data-pillar="ALL">Tất cả Mô phỏng</button>
+        <button class="pillar-tab" data-pillar="SYNC">🔗 Đồng bộ App</button>
+        <button class="pillar-tab" data-pillar="DATA">1. Bảo vệ Dữ liệu</button>
+        <button class="pillar-tab" data-pillar="AUTH">2. Xác thực &amp; NFC</button>
+        <button class="pillar-tab" data-pillar="RBAC">3. Kiểm soát Truy cập</button>
+      </div>
+
+      <!-- ==================== MODULE 1: LIVE MOBILE TWIN & MULTI-ROLE SYNC ==================== -->
+      <div class="panel-card" data-section="ALL SYNC AUTH RBAC">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">1. Chọn Tài khoản Vai trò &amp; Tự động Đổi Tài khoản trên App Android</h2>
+            <p class="card-desc">Bấm chọn bất kỳ vai trò nào bên dưới: Web Lab đăng nhập giải mã JWT đồng thời bắn lệnh đổi tài khoản trực tiếp sang App Android đang mở!</p>
+          </div>
+          <span class="pillar-tag tag-sync">LIVE APP SYNC</span>
+        </div>
+
+        <div class="sync-banner">
+          <div class="sync-banner-info">
+            <b>🔗 Cầu nối Điều khiển App Android Thời gian thực (Live Mobile Twin)</b>
+            <span>Khi bật, chọn Role trên Web sẽ tự động đăng nhập &amp; chuyển màn hình tương ứng trên điện thoại trong ~1.5 giây.</span>
+          </div>
+          <label class="switch-wrap">
+            <input type="checkbox" id="chkAutoSyncApp" checked />
+            <span>Tự đổi tài khoản phía App</span>
+          </label>
+        </div>
+
+        <div class="persona-grid" id="personaGrid">
+          <button class="persona-btn selected" data-email="customer@secureticket.com" data-role="CUSTOMER" data-name="Nguyễn Minh Anh">
+            <div class="persona-top">
+              <span class="persona-name">Nguyễn Minh Anh</span>
+              <span class="role-pill role-CUSTOMER">CUSTOMER</span>
+            </div>
+            <div class="persona-mail">customer@secureticket.com</div>
+            <div class="persona-note">Khách A · Sẵn 6 vé ký số ECDSA</div>
+          </button>
+
+          <button class="persona-btn" data-email="friend@example.com" data-role="CUSTOMER" data-name="Trần Hoàng Nam">
+            <div class="persona-top">
+              <span class="persona-name">Trần Hoàng Nam</span>
+              <span class="role-pill role-CUSTOMER">CUSTOMER B</span>
+            </div>
+            <div class="persona-mail">friend@example.com</div>
+            <div class="persona-note">Khách B · Nhận vé &amp; Test IDOR</div>
+          </button>
+
+          <button class="persona-btn" data-email="staff@secureticket.com" data-role="STAFF" data-name="Trần Quốc Bảo">
+            <div class="persona-top">
+              <span class="persona-name">Trần Quốc Bảo</span>
+              <span class="role-pill role-STAFF">STAFF</span>
+            </div>
+            <div class="persona-mail">staff@secureticket.com</div>
+            <div class="persona-note">Trực cổng · Quét QR &amp; Đọc NFC</div>
+          </button>
+
+          <button class="persona-btn" data-email="organizer@secureticket.com" data-role="ORGANIZER" data-name="TicketShield VN">
+            <div class="persona-top">
+              <span class="persona-name">TicketShield VN</span>
+              <span class="role-pill role-ORGANIZER">ORGANIZER</span>
+            </div>
+            <div class="persona-mail">organizer@secureticket.com</div>
+            <div class="persona-note">BTC · Doanh thu, Thu hồi vé, SIEM</div>
+          </button>
+
+          <button class="persona-btn" data-email="admin@secureticket.com" data-role="ADMIN" data-name="Quản Trị Hệ Thống">
+            <div class="persona-top">
+              <span class="persona-name">Quản Trị Hệ Thống</span>
+              <span class="role-pill role-ADMIN">ADMIN</span>
+            </div>
+            <div class="persona-mail">admin@secureticket.com</div>
+            <div class="persona-note">Root Console · Toàn quyền hệ thống</div>
+          </button>
+        </div>
+
+        <!-- Remote Screen Triggers for Android App -->
+        <div class="btn-row">
+          <button id="btnRemoteScannerQr" class="btn btn-cyan">📱 Mở Máy Quét QR trên App</button>
+          <button id="btnRemoteScannerNfc" class="btn btn-cyan">📳 Mở Đầu Đọc NFC HCE trên App</button>
+          <button id="btnRemoteForceLogout" class="btn btn-danger">🔒 Thu hồi Phiên &amp; Đăng xuất App từ xa</button>
+        </div>
+
+        <div id="connectedDevicesBox" class="device-twin-strip">
+          <span style="color:var(--text-muted)">📡 Thiết bị Android đang kết nối:</span>
+          <span id="deviceListHtml" style="color:var(--text-dim)">Chưa phát hiện App mở (Hãy mở App Android trỏ tới cùng Server để đồng bộ tự động)</span>
+        </div>
+
+        <div class="grid-3">
+          <div>
+            <label for="emailInput">Email đăng nhập thủ công</label>
+            <input id="emailInput" value="customer@secureticket.com" />
+          </div>
+          <div>
+            <label for="passwordInput">Mật khẩu</label>
+            <input id="passwordInput" value="SecureTicket@2026" />
+          </div>
+          <div style="display:flex; align-items:end;">
+            <button id="btnLogin" class="btn" style="width:100%">Đăng nhập &amp; Đồng bộ</button>
+          </div>
+        </div>
+
+        <div class="jwt-box" id="jwtInspector">
+          <div class="jwt-kv"><span>Vai trò (Role)</span><strong id="jwtRole">—</strong></div>
+          <div class="jwt-kv"><span>User ID (sub)</span><strong id="jwtSub">—</strong></div>
+          <div class="jwt-kv"><span>Device Keystore Bound</span><strong id="jwtBound">—</strong></div>
+          <div class="jwt-kv"><span>Access Token TTL</span><strong id="jwtTtl">—</strong></div>
         </div>
       </div>
-      <pre id="consoleOut">Ready. Hãy đăng nhập hoặc chạy bất kỳ bài kiểm thử nào...</pre>
-    </div>
-  </div>
+
+      <!-- ==================== MODULE 2: INTERACTIVE CRYPTO & DATA PROTECTION LAB ==================== -->
+      <div class="panel-card" data-section="ALL DATA">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">2. Mô phỏng Bảo vệ Dữ liệu: Phá hoại Bản mã AES-256-GCM, Giả mạo Vé ECDSA &amp; Webhook</h2>
+            <p class="card-desc">Trực tiếp mã hóa, đảo 1 bit bản mã để xem lỗi AEAD Tag Mismatch, sửa chủ vé để xem chữ ký ECDSA P-256 gãy ngay lập tức.</p>
+          </div>
+          <span class="pillar-tag tag-data">DATA PROTECTION</span>
+        </div>
+
+        <!-- Sub-Simulator 2A: AES-256-GCM Bit-Flip Tamper Workbench -->
+        <div class="workbench">
+          <div class="wb-title">
+            <span>🔐 Mô phỏng 2A: Mã hóa AEAD AES-256-GCM &amp; Tấn công Đảo 1 Bit (Bit-Flip Tampering)</span>
+          </div>
+          <div>
+            <label for="aesPlainInput">Dữ liệu định danh nhạy cảm (Customer PII Plaintext)</label>
+            <input id="aesPlainInput" value="Nguyễn Minh Anh | SĐT: 0988765432 | CCCD: 079204008899" />
+          </div>
+          <div class="grid-3">
+            <div>
+              <label for="aesIvInput">IV ngẫu nhiên (12 Bytes Hex)</label>
+              <input id="aesIvInput" class="mono" placeholder="Bấm Mã hóa..." />
+            </div>
+            <div>
+              <label for="aesTagInput">GCM Integrity Tag (16 Bytes / 128-bit)</label>
+              <input id="aesTagInput" class="mono" placeholder="Thẻ xác thực toàn vẹn..." />
+            </div>
+            <div>
+              <label for="aesCipherInput">Bản mã Ciphertext (Hex — thử sửa 1 ký tự!)</label>
+              <input id="aesCipherInput" class="mono" placeholder="Bản mã lưu xuống đĩa / DB..." />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="btnAesEncrypt" class="btn btn-emerald">1. Mã hóa AES-256-GCM</button>
+            <button id="btnAesFlipBit" class="btn btn-danger">2. 🔨 Đảo 1 Bit Bản mã (Tamper Disk/DB)</button>
+            <button id="btnAesDecrypt" class="btn btn-cyan">3. 🔓 Giải mã &amp; Kiểm tra Toàn vẹn</button>
+          </div>
+          <div id="aesVerdictBox" class="verdict-banner verdict-ok hidden"></div>
+        </div>
+
+        <!-- Sub-Simulator 2B: ECDSA P-256 Ticket Forgery Workbench -->
+        <div class="workbench">
+          <div class="wb-title">
+            <span>✍️ Mô phỏng 2B: Chữ ký số Bất đối xứng ECDSA P-256 (secp256r1) &amp; Sửa trộm Chủ sở hữu Vé</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="ecdsaCanonicalInput">Chuỗi dữ liệu vé chuẩn hóa (TICKET_ID|EVENT_ID|OWNER_ID|NONCE|TS)</label>
+              <input id="ecdsaCanonicalInput" class="mono" placeholder="Bấm '1. Nạp Vé Ký Số Thật'..." />
+            </div>
+            <div>
+              <label for="ecdsaSigInput">Chữ ký số ECDSA P-256 của Server (Base64)</label>
+              <input id="ecdsaSigInput" class="mono" placeholder="MEYCIQ..." />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="btnLoadRealTicketSig" class="btn btn-secondary">1. Nạp Vé Ký Số Thật từ Ví</button>
+            <button id="btnTamperTicketOwner" class="btn btn-danger">2. 🎭 Sửa OWNER_ID thành HACKER_VIP</button>
+            <button id="btnVerifyEcdsaNow" class="btn btn-cyan">3. 🔍 Xác minh với Server Public Key</button>
+          </div>
+          <div id="ecdsaVerdictBox" class="verdict-banner verdict-ok hidden"></div>
+        </div>
+
+        <!-- PII Masking, Security Headers & SePay Webhook -->
+        <div class="btn-row">
+          <button id="btnComparePii" class="btn btn-emerald">Đối chiếu Giải mã PII Chính chủ vs Che mặt nạ (Masking)</button>
+          <button id="btnHealthHeaders" class="btn btn-secondary">Kiểm tra HTTP Security Headers (HSTS/CSP)</button>
+          <button id="btnLoadKey" class="btn btn-secondary">Xem PEM Khóa Công khai Server</button>
+        </div>
+
+        <div class="grid-3">
+          <div>
+            <label for="orderCodeInput">Mã đơn VietQR 6 số (trên App)</label>
+            <input id="orderCodeInput" class="mono" placeholder="VD: 482910" />
+          </div>
+          <div style="display:flex; align-items:end;">
+            <button id="btnMyOrders" class="btn btn-secondary" style="width:100%">Tải đơn PENDING từ App</button>
+          </div>
+          <div class="btn-row" style="align-items:end;">
+            <button id="btnValidWebhook" class="btn btn-emerald">SePay Hợp lệ (200)</button>
+            <button id="btnInvalidWebhook" class="btn btn-danger">Giả mạo HMAC (401)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== MODULE 3: AUTHENTICATION, NFC HCE APDU & QR TOTP ==================== -->
+      <div class="panel-card" data-section="ALL AUTH">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">3. Mô phỏng Xác thực Đa tầng: Bắt tay Sóng NFC HCE (APDU), QR Động 30s &amp; Chống Đánh cắp Phiên</h2>
+            <p class="card-desc">Quan sát trực tiếp từng khung lệnh Hex APDU giữa đầu đọc cổng và chip AndroidKeyStore TEE, mã TOTP xoay vòng 30s và khóa tài khoản Brute-Force.</p>
+          </div>
+          <span class="pillar-tag tag-auth">AUTHENTICATION</span>
+        </div>
+
+        <!-- Live Rotating TOTP Monitor -->
+        <div class="totp-live-box">
+          <div>
+            <div style="font-size:10.5px; color:var(--text-muted); font-weight:700;">MÃ QR ĐỘNG TOTP XOAY VÒNG 30 GIÂY (HMAC-SHA256)</div>
+            <div id="liveTotpToken" class="totp-code">Đang đồng bộ...</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:10px;">
+            <span id="liveTotpCountdown" style="font-size:12px; font-weight:800; color:var(--cyan); font-family:Consolas,monospace;">30s</span>
+            <div class="totp-bar-track"><div id="liveTotpBar" class="totp-bar-fill" style="width:100%"></div></div>
+            <button id="btnSyncLiveQr" class="btn btn-secondary" style="padding:6px 10px;">Lấy QR Vé Thật</button>
+          </div>
+        </div>
+
+        <!-- Sub-Simulator 3A: Visual 5-Step NFC HCE APDU Handshake -->
+        <div class="workbench">
+          <div class="wb-title">
+            <span>📳 Mô phỏng 3A: Giao thức Sóng Cận trường NFC HCE (ISO/IEC 7816-4 APDU Challenge-Response)</span>
+          </div>
+          <div class="btn-row">
+            <button id="btnNfcValid" class="btn btn-emerald">✅ Chạm Điện thoại Chính chủ (TEE Khớp → 200)</button>
+            <button id="btnNfcWrongDevice" class="btn btn-danger">❌ Chạm Máy Lạ Chép Trộm Vé (Sai Khóa TEE → 403)</button>
+            <button id="btnNfcReplay" class="btn btn-amber">🔁 Phát lại Gói Sóng NFC Cũ (Replay Challenge → 400)</button>
+          </div>
+          <div id="nfcApduTimeline" class="apdu-steps hidden"></div>
+        </div>
+
+        <!-- Session & Gate Attacks -->
+        <div class="btn-row">
+          <button id="btnBruteForceSim" class="btn btn-danger">🔥 Bắn Brute-Force 6 Lần Sai (423 Khóa 15p + 429 Rate Limit)</button>
+          <button id="btnReuseAttack" class="btn btn-danger">🕵️ Đánh cắp &amp; Dùng lại Refresh Token RT1 (Khóa toàn bộ phiên 403)</button>
+          <button id="btnRotateToken" class="btn btn-secondary">Xoay vòng Token Hợp lệ (RT1 → RT2)</button>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnAtkBotNoTee" class="btn btn-danger">🤖 Bot cURL Mua vé Không có Chữ ký TEE (403)</button>
+          <button id="btnAtkReplayNonce" class="btn btn-danger">🔁 Phát lại Nonce Giao dịch (403)</button>
+          <button id="btnAtkForgedQr" class="btn btn-danger">🚫 Quét Mã QR Giả mạo tại Cổng (400)</button>
+          <button id="btnLiveDoubleScanDemo" class="btn btn-amber">🎫 Quét Vé thật Lần 1 (PASS) → Lần 2 (Chặn Replay 409)</button>
+        </div>
+      </div>
+
+      <!-- ==================== MODULE 4: ACCESS CONTROL 4x4 MATRIX, IDOR & SIEM ==================== -->
+      <div class="panel-card" data-section="ALL RBAC">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">4. Mô phỏng Kiểm soát Truy cập: Ma trận RBAC 4×4 Toàn cục, Chống IDOR &amp; SIEM</h2>
+            <p class="card-desc">Tự động kiểm thử đồng loạt 4 Vai trò × 4 API đặc quyền (16 phép thử thật) để chứng minh Đặc quyền tối thiểu &amp; Phân tách nhiệm vụ.</p>
+          </div>
+          <span class="pillar-tag tag-rbac">ACCESS CONTROL</span>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnFullRbac4x4" class="btn btn-purple">📊 Quét Toàn cảnh Ma trận RBAC 4 Vai trò × 4 API (16 Phép thử)</button>
+          <button id="btnProbeRbacSingle" class="btn btn-secondary">Quét RBAC cho Role Đang chọn</button>
+        </div>
+
+        <table class="rbac-matrix">
+          <thead>
+            <tr>
+              <th>Endpoint Đặc quyền \ Vai trò</th>
+              <th>CUSTOMER</th>
+              <th>STAFF</th>
+              <th>ORGANIZER</th>
+              <th>ADMIN</th>
+            </tr>
+          </thead>
+          <tbody id="rbac4x4Body">
+            <tr data-ep="qr">
+              <td><code>/validate/validate-qr</code> (Cổng QR)</td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+            </tr>
+            <tr data-ep="nfc">
+              <td><code>/validate/nfc-challenge</code> (Cổng NFC)</td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+            </tr>
+            <tr data-ep="dash">
+              <td><code>/organizer/dashboard</code> (Doanh thu)</td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+            </tr>
+            <tr data-ep="siem">
+              <td><code>/organizer/audit-logs</code> (SIEM)</td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+              <td><span class="status-pill st-wait">—</span></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="btn-row">
+          <button id="btnAtkIdor" class="btn btn-danger">🕵️ Tấn công IDOR / BOLA (Khách B đọc trộm QR vé Khách A → 403)</button>
+          <button id="btnAtkProtoPollution" class="btn btn-danger">☣️ Tấn công Prototype Pollution (__proto__ → 400)</button>
+          <button id="btnQuotaCheck" class="btn btn-secondary">Kiểm tra Hạn mức Chống Đầu cơ (Max 6)</button>
+          <button id="btnAuditLogs" class="btn btn-purple">📡 Tải Nhật ký Kiểm toán SIEM</button>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- RIGHT COLUMN: STRUCTURED SECURITY LOG CONSOLE -->
+    <aside class="log-dock">
+      <div class="log-header">
+        <div class="log-title-row">
+          <h2 class="log-title">📡 Nhật ký Phân tích Bảo mật &amp; Gói tin (SOC Log)</h2>
+          <div class="btn-row">
+            <button id="btnExportLogs" class="btn btn-secondary" style="padding:4px 9px; font-size:10.5px;">Xuất JSON</button>
+            <button id="btnClearLog" class="btn btn-secondary" style="padding:4px 9px; font-size:10.5px;">Xóa Log</button>
+          </div>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="metric-tile"><small>TỔNG SỰ KIỆN</small><b id="statTotal">0</b></div>
+          <div class="metric-tile emerald"><small>ĐÃ CHẶN TẤN CÔNG</small><b id="statBlocked">0</b></div>
+          <div class="metric-tile cyan"><small>HỢP LỆ (2XX)</small><b id="statOk">0</b></div>
+          <div class="metric-tile rose"><small>ĐỘ TRỄ TB</small><b id="statLatency">0ms</b></div>
+        </div>
+
+        <div class="log-toolbar">
+          <button class="filter-chip active" data-logfilter="ALL">Tất cả</button>
+          <button class="filter-chip" data-logfilter="DEFENSE">🛡️ Chặn tấn công</button>
+          <button class="filter-chip" data-logfilter="SYNC">🔗 App Sync</button>
+          <button class="filter-chip" data-logfilter="DATA">Dữ liệu</button>
+          <button class="filter-chip" data-logfilter="AUTH">Xác thực</button>
+          <button class="filter-chip" data-logfilter="RBAC">RBAC/IDOR</button>
+          <button class="filter-chip" data-logfilter="SIEM">SIEM</button>
+          <input id="logSearchInput" class="log-search" placeholder="Tìm nhanh trong log..." />
+        </div>
+      </div>
+
+      <div id="logStream" class="log-stream">
+        <div class="log-empty">
+          Sẵn sàng mô phỏng.<br/>
+          Chạm vào <b>5 thẻ Vai trò</b> ở mục 1 để đồng bộ đổi tài khoản trực tiếp trên App Android!
+        </div>
+      </div>
+    </aside>
+
+  </main>
+
   <script src="/lab.js"></script>
 </body>
 </html>
