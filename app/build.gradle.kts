@@ -57,7 +57,6 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.gson)
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
 
     // QR Generation & Real Camera QR Scanner
     implementation(libs.zxing.core)

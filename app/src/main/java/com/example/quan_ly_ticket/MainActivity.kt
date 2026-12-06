@@ -42,6 +42,7 @@ import com.example.quan_ly_ticket.data.model.LogoutRequest
 import com.example.quan_ly_ticket.data.model.Ticket
 import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.security.SecurityCheck
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import com.example.quan_ly_ticket.service.SecureTicketHceService
 import com.example.quan_ly_ticket.ui.components.NavigationTab
 import com.example.quan_ly_ticket.ui.screens.*
@@ -185,6 +186,9 @@ class MainActivity : FragmentActivity() {
                                                         homeTab = NavigationTab.HOME
                                                         sessionEpoch += 1
                                                         currentScreen = homeScreenForRole(loginData.user.role)
+                                                        SecurityDebugLog.action(
+                                                            loginData.user.role, "lab_role_switch", "applied"
+                                                        )
                                                         labSyncBannerText = "Đồng bộ từ Web Lab: [${loginData.user.role}] ${loginData.user.fullName}"
                                                         coroutineScope.launch {
                                                             delay(3800L)
@@ -194,18 +198,25 @@ class MainActivity : FragmentActivity() {
                                                 }
                                             }
                                             "OPEN_SCANNER_QR" -> {
+                                                SecurityDebugLog.action(
+                                                    securePrefs.getUserRole(), "lab_open_qr_scanner", "applied"
+                                                )
                                                 scannerInitialMode = "qr"
                                                 currentScreen = Screen.SCANNER
                                                 labSyncBannerText = "Điều khiển từ Web Lab: Đã mở Cổng Quét QR Động 30s"
                                                 coroutineScope.launch { delay(3200L); labSyncBannerText = null }
                                             }
                                             "OPEN_SCANNER_NFC" -> {
+                                                SecurityDebugLog.action(
+                                                    securePrefs.getUserRole(), "lab_open_nfc_scanner", "applied"
+                                                )
                                                 scannerInitialMode = "nfc"
                                                 currentScreen = Screen.SCANNER
                                                 labSyncBannerText = "Điều khiển từ Web Lab: Đã mở Đầu đọc NFC HCE"
                                                 coroutineScope.launch { delay(3200L); labSyncBannerText = null }
                                             }
                                             "FORCE_LOGOUT" -> {
+                                                val role = securePrefs.getUserRole()
                                                 withContext(Dispatchers.IO) {
                                                     try {
                                                         securePrefs.getRefreshToken()?.let { api.logout(LogoutRequest(it)) }
@@ -218,6 +229,7 @@ class MainActivity : FragmentActivity() {
                                                 activeOrder = null
                                                 sessionEpoch += 1
                                                 currentScreen = Screen.LOGIN
+                                                SecurityDebugLog.action(role, "lab_force_logout", "applied")
                                                 labSyncBannerText = "Web Lab: Đã thu hồi phiên & đăng xuất thiết bị từ xa!"
                                                 coroutineScope.launch { delay(3500L); labSyncBannerText = null }
                                             }
@@ -233,6 +245,7 @@ class MainActivity : FragmentActivity() {
 
                     fun requestBiometricAuth(title: String, subtitle: String, onVerified: () -> Unit) {
                         if (!securePrefs.isBiometricEnabled()) {
+                            SecurityDebugLog.action(securePrefs.getUserRole(), "biometric", "disabled_by_setting")
                             onVerified()
                             return
                         }
@@ -455,11 +468,14 @@ class MainActivity : FragmentActivity() {
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val biometricManager = BiometricManager.from(this)
         val canAuthenticate = biometricManager.canAuthenticate(authenticators)
+        val role = securePrefs.getUserRole()
 
         if (canAuthenticate != BiometricManager.BIOMETRIC_SUCCESS) {
             if (allowEmulatorFallback) {
+                SecurityDebugLog.action(role, "biometric", "emulator_fallback")
                 onSuccess()
             } else {
+                SecurityDebugLog.action(role, "biometric", "unavailable", failed = true)
                 Toast.makeText(
                     this,
                     "Thiết bị chưa cài đặt sinh trắc học hoặc mã khóa màn hình.",
@@ -476,11 +492,18 @@ class MainActivity : FragmentActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
+                    SecurityDebugLog.action(role, "biometric", "verified")
                     onSuccess()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     super.onAuthenticationError(errorCode, errString)
+                    val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == BiometricPrompt.ERROR_CANCELED
+                    SecurityDebugLog.action(
+                        role, "biometric", if (cancelled) "cancelled" else "error", failed = !cancelled
+                    )
                     if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
                         errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
                     ) {
@@ -490,6 +513,7 @@ class MainActivity : FragmentActivity() {
 
                 override fun onAuthenticationFailed() {
                     super.onAuthenticationFailed()
+                    SecurityDebugLog.action(role, "biometric", "denied", failed = true)
                     Toast.makeText(this@MainActivity, "Không nhận diện được sinh trắc học.", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -501,6 +525,7 @@ class MainActivity : FragmentActivity() {
             .setAllowedAuthenticators(authenticators)
             .build()
 
+        SecurityDebugLog.action(role, "biometric", "prompted")
         prompt.authenticate(promptInfo)
     }
 }

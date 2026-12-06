@@ -13,6 +13,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 object CryptoHelper {
+    private const val TICKET_SIGNATURE_ALGORITHM = "SHA256withECDSA"
+    internal const val QR_MAC_ALGORITHM = "HmacSHA256"
+    internal const val QR_ROTATION_SECONDS = 30
 
     /**
      * Khóa công khai ECDSA P-256 chuẩn của Server SecureTicket (SPKI Base64 từ backend/keys/server_public.pem)
@@ -41,7 +44,7 @@ object CryptoHelper {
             val kf = KeyFactory.getInstance("EC")
             val publicKey = kf.generatePublic(spec)
 
-            val signature = Signature.getInstance("SHA256withECDSA").apply {
+            val signature = Signature.getInstance(TICKET_SIGNATURE_ALGORITHM).apply {
                 initVerify(publicKey)
                 update(canonicalString.toByteArray(Charsets.UTF_8))
             }
@@ -49,10 +52,13 @@ object CryptoHelper {
             val sigBytes = Base64.decode(signatureBase64, Base64.DEFAULT)
             val verified = signature.verify(sigBytes)
             val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-            SecurityDebugLog.d("ECDSA-Verify", "Offline server signature verified=$verified in ${ms}ms")
+            SecurityDebugLog.crypto(
+                "ticket_signature_verify", signature.algorithm, if (verified) "verified" else "rejected",
+                "signature_bytes=${sigBytes.size} elapsed_ms=$ms", failed = !verified
+            )
             verified
         } catch (e: Exception) {
-            SecurityDebugLog.w("ECDSA-Verify", "Offline verification failed: ${e.message}")
+            SecurityDebugLog.crypto("ticket_signature_verify", TICKET_SIGNATURE_ALGORITHM, "failed", failed = true)
             false
         }
     }
@@ -72,11 +78,11 @@ object CryptoHelper {
      */
     fun generateLocalRotatingCode(ticketId: String, qrSecretSeed: String): Pair<String, Int> {
         val now = System.currentTimeMillis()
-        val timeSlice = now / 30000L
-        val remainingSeconds = (30 - ((now / 1000L) % 30)).toInt()
+        val timeSlice = now / (QR_ROTATION_SECONDS * 1000L)
+        val remainingSeconds = (QR_ROTATION_SECONDS - ((now / 1000L) % QR_ROTATION_SECONDS)).toInt()
 
-        val mac = Mac.getInstance("HmacSHA256")
-        val secretKey = SecretKeySpec(qrSecretSeed.toByteArray(Charsets.UTF_8), "HmacSHA256")
+        val mac = Mac.getInstance(QR_MAC_ALGORITHM)
+        val secretKey = SecretKeySpec(qrSecretSeed.toByteArray(Charsets.UTF_8), QR_MAC_ALGORITHM)
         mac.init(secretKey)
 
         val dataToMac = "$ticketId:$timeSlice".toByteArray(Charsets.UTF_8)

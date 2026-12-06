@@ -44,8 +44,7 @@ class EncryptedTicketVault(context: Context) {
             vaultFile.writeText(ciphertextBase64, Charsets.UTF_8)
             SecurityDebugLog.d("Vault", "Saved ${tickets.size} tickets encrypted to ${vaultFile.name}")
         } catch (e: Exception) {
-            SecurityDebugLog.w("Vault", "saveTicketsEncrypted failed: ${e.message}")
-            e.printStackTrace()
+            SecurityDebugLog.w("Vault", "saveTicketsEncrypted failed")
         }
     }
 
@@ -67,8 +66,7 @@ class EncryptedTicketVault(context: Context) {
             SecurityDebugLog.d("Vault", "Loaded ${list.size} tickets decrypted from ${vaultFile.name}")
             list
         } catch (e: Exception) {
-            SecurityDebugLog.w("Vault", "loadTicketsDecrypted failed (tampered/invalid key): ${e.message}")
-            e.printStackTrace()
+            SecurityDebugLog.w("Vault", "loadTicketsDecrypted failed")
             emptyList()
         }
     }
@@ -87,7 +85,6 @@ class EncryptedTicketVault(context: Context) {
             )
             customerPiiFile.writeText(ciphertextBase64, Charsets.UTF_8)
         } catch (e: Exception) {
-            e.printStackTrace()
         }
     }
 

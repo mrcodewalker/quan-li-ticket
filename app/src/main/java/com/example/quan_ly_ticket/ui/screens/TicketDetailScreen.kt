@@ -1,5 +1,6 @@
 package com.example.quan_ly_ticket.ui.screens
 
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import android.content.Context
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
@@ -112,7 +113,12 @@ fun TicketDetailScreen(
                 try {
                     val response = api.getMyTickets()
                     val tickets = response.body()?.takeIf { response.isSuccessful && it.success }?.data
-                    if (tickets != null) currentTicket = tickets.find { it.id == ticket.id }
+                    if (tickets != null) {
+                        currentTicket = tickets.find { it.id == ticket.id }
+                        if (showCheckInSuccess) {
+                            SecurityDebugLog.action(securePrefs.getUserRole(), "ticket_check_in", "confirmed")
+                        }
+                    }
                     statusConfirmed = tickets != null
                 } catch (exception: Exception) {
                     if (exception is CancellationException) throw exception
@@ -151,6 +157,7 @@ fun TicketDetailScreen(
         val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val hasMirrorDisplay = (displayManager?.displays?.size ?: 1) > 1
         if (hasMirrorDisplay) {
+            SecurityDebugLog.action(securePrefs.getUserRole(), "ticket_qr_shield", "external_display")
             isQrShielded = true
             shieldReason = "Mã QR đã khóa khi chia sẻ màn hình."
             SecureTicketHceService.activeTicketId = null
@@ -160,6 +167,9 @@ fun TicketDetailScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 // Khi kéo thanh trạng thái quay màn hình hoặc chuyển tab -> khóa mã QR ngay lập tức
+                if (!isQrShielded && isTicketValid) {
+                    SecurityDebugLog.action(securePrefs.getUserRole(), "ticket_qr_shield", "app_paused")
+                }
                 statusConfirmed = false
                 isQrShielded = true
                 shieldReason = "Xác thực để mở lại mã QR."
@@ -189,18 +199,24 @@ fun TicketDetailScreen(
         while (isActive) {
             val token = CryptoHelper.generateLocalRotatingCode(ticket.id, seed).first
 
-            val timeSlice = System.currentTimeMillis() / 30000L
+            val timeSlice = System.currentTimeMillis() / (CryptoHelper.QR_ROTATION_SECONDS * 1000L)
             val qrPayload = """{"tId":"${ticket.id}","ts":$timeSlice,"totp":"$token","sig":"$signature"}"""
 
             if (qrPayload != lastQrPayload) {
                 lastQrPayload = qrPayload
+                SecurityDebugLog.crypto(
+                    "ticket_qr_rotate", CryptoHelper.QR_MAC_ALGORITHM, "generated",
+                    "period_seconds=${CryptoHelper.QR_ROTATION_SECONDS}"
+                )
                 try {
                     qrBitmap = withContext(Dispatchers.Default) {
                         CryptoHelper.generateQrBitmap(qrPayload, size = 512)
                     }
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
-                    e.printStackTrace()
+                    SecurityDebugLog.action(
+                        securePrefs.getUserRole(), "ticket_qr_render", "failed", failed = true
+                    )
                 }
             }
 
@@ -461,6 +477,9 @@ fun TicketDetailScreen(
                                                         "Mở khóa Mã QR Vé",
                                                         "Xác thực để hiển thị lại mã QR"
                                                     ) {
+                                                        SecurityDebugLog.action(
+                                                            securePrefs.getUserRole(), "ticket_qr_shield", "unlocked"
+                                                        )
                                                         isQrShielded = false
                                                         isNfcActive = true
                                                     }

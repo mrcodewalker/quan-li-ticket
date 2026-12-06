@@ -1,7 +1,6 @@
 package com.example.quan_ly_ticket.data.api
 
 import android.content.Context
-import android.util.Log
 import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.RefreshTokenRequest
 import com.example.quan_ly_ticket.security.SecurityDebugLog
@@ -27,10 +26,6 @@ class TokenAuthenticator(
     private val baseUrlProvider: () -> String
 ) : Authenticator {
 
-    companion object {
-        private const val TAG = "TokenAuthenticator"
-    }
-
     @Synchronized
     override fun authenticate(route: Route?, response: Response): Request? {
         // Tránh vòng lặp vô hạn nếu chính API refresh hoặc login trả về 401
@@ -45,6 +40,7 @@ class TokenAuthenticator(
         }
 
         val securePrefs = SecurePreferences(context)
+        val role = securePrefs.getUserRole()
         val currentRefreshToken = securePrefs.getRefreshToken()
         if (currentRefreshToken.isNullOrBlank()) {
             return null
@@ -81,21 +77,21 @@ class TokenAuthenticator(
                     refreshToken = newTokens.refreshToken,
                     expiresInSeconds = newTokens.expiresIn
                 )
-                val count = securePrefs.incrementRefreshRotationCount()
-                Log.i(TAG, "Dual-Token Refresh Rotation succeeded automatically.")
-                SecurityDebugLog.d("Dual-Token", "Auto-rotated refresh token on 401 (rotationCount=$count, path=$path)")
+                securePrefs.incrementRefreshRotationCount()
+                SecurityDebugLog.action(role, "token_refresh", "rotated", httpCode = refreshResponse.code())
 
                 response.request.newBuilder()
                     .header("Authorization", "Bearer ${newTokens.accessToken}")
                     .build()
             } else {
-                Log.w(TAG, "Refresh token expired or revoked (${refreshResponse.code()}). Clearing session.")
-                SecurityDebugLog.w("Dual-Token", "Refresh rejected (${refreshResponse.code()}); session cleared")
+                SecurityDebugLog.action(
+                    role, "token_refresh", "rejected", failed = true, httpCode = refreshResponse.code()
+                )
                 securePrefs.clear()
                 null
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Token refresh failed: ${e.message}")
+            SecurityDebugLog.action(role, "token_refresh", "failed", failed = true)
             null
         }
     }

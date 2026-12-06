@@ -1,5 +1,6 @@
 package com.example.quan_ly_ticket.ui.screens
 
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
 import com.example.quan_ly_ticket.data.local.EncryptedTicketVault
+import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.CreateOrderData
 import com.example.quan_ly_ticket.data.model.Ticket
 import com.example.quan_ly_ticket.security.CryptoHelper
@@ -59,6 +61,7 @@ fun PaymentScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ticketVault = remember { EncryptedTicketVault(context) }
+    val securePrefs = remember { SecurePreferences(context) }
     val formatter = remember { DecimalFormat("#,###") }
 
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -84,7 +87,8 @@ fun PaymentScreen(
                 existing.add(0, ticket)
                 ticketVault.saveTicketsEncrypted(existing)
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                SecurityDebugLog.action(securePrefs.getUserRole(), "payment_ticket_store", "failed", failed = true)
             }
         }
     }
@@ -175,6 +179,9 @@ fun PaymentScreen(
     }
 
     successTicket?.let { ticket ->
+        LaunchedEffect(ticket.id) {
+            SecurityDebugLog.action(securePrefs.getUserRole(), "payment_confirm", "paid_ticket_issued")
+        }
         TicketSuccessScreen(
             ticket = ticket,
             title = "Đặt vé thành công",

@@ -6,7 +6,6 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.util.Base64
-import android.util.Log
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -27,7 +26,6 @@ import javax.crypto.spec.GCMParameterSpec
  *    và Thông tin cá nhân khách hàng (Customer PII) độc lập hoàn toàn với phiên mạng.
  */
 object KeystoreManager {
-    private const val TAG = "KeystoreManager"
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS_ECDSA = "SecureTicket_DeviceBindingKey"
     const val KEY_ALIAS_VAULT_AES = "SecureTicket_VaultMasterAesKey"
@@ -35,6 +33,8 @@ object KeystoreManager {
 
     private const val GCM_IV_LENGTH = 12
     private const val GCM_TAG_LENGTH = 128
+    private const val AES_GCM = "AES/GCM/NoPadding"
+    private const val DEVICE_SIGNATURE = "SHA256withECDSA"
 
     var isStrongBoxActive: Boolean = false
         private set
@@ -73,12 +73,12 @@ object KeystoreManager {
                     kpg.initialize(builder.build())
                     kpg.generateKeyPair()
                     isStrongBoxActive = true
-                    Log.i(TAG, "Device ECDSA keypair generated inside StrongBox Keymaster.")
+                    SecurityDebugLog.d("Keystore", "Device key generated in StrongBox")
                     return
                 } catch (e: StrongBoxUnavailableException) {
-                    Log.w(TAG, "StrongBox not available on device, falling back to standard TEE Keystore.")
+                    SecurityDebugLog.w("Keystore", "StrongBox unavailable; trying TEE")
                 } catch (e: Exception) {
-                    Log.w(TAG, "StrongBox fallback to TEE: ${e.message}")
+                    SecurityDebugLog.w("Keystore", "StrongBox key generation failed; trying TEE")
                 }
             }
 
@@ -88,9 +88,9 @@ object KeystoreManager {
             kpg.initialize(builder.build())
             kpg.generateKeyPair()
             isStrongBoxActive = false
-            Log.i(TAG, "Device ECDSA keypair generated inside Android Keystore TEE.")
+            SecurityDebugLog.d("Keystore", "Device key generated with Android Keystore")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate Keystore keypair: ${e.message}")
+            SecurityDebugLog.w("Keystore", "Device key generation failed")
             throw e
         }
     }
@@ -141,10 +141,11 @@ object KeystoreManager {
     fun encryptWithHardwareAes(plaintext: String, alias: String = KEY_ALIAS_VAULT_AES): String {
         val t0 = System.nanoTime()
         val secretKey = getOrCreateHardwareAesKey(alias)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val cipher = Cipher.getInstance(AES_GCM)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey) // Keystore tự sinh IV ngẫu nhiên an toàn 12 bytes
         val iv = cipher.iv
-        val cipherBytes = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val plainBytes = plaintext.toByteArray(Charsets.UTF_8)
+        val cipherBytes = cipher.doFinal(plainBytes)
 
         // Ghép [1 byte độ dài IV] + [IV] + [Ciphertext + 128-bit GCM Tag]
         val combined = ByteArray(1 + iv.size + cipherBytes.size)
@@ -153,7 +154,10 @@ object KeystoreManager {
         System.arraycopy(cipherBytes, 0, combined, 1 + iv.size, cipherBytes.size)
 
         val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-        SecurityDebugLog.d("AES-256-GCM", "Encrypted ${plaintext.length}B with alias=$alias ivLen=${iv.size}B in ${ms}ms")
+        SecurityDebugLog.crypto(
+            "vault_encrypt", cipher.algorithm, "encrypted",
+            "key_bits=256 iv_bytes=${iv.size} tag_bits=${(cipherBytes.size - plainBytes.size) * 8} elapsed_ms=$ms"
+        )
         return Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
@@ -170,13 +174,16 @@ object KeystoreManager {
         val cipherBytes = combined.copyOfRange(1 + ivLength, combined.size)
 
         val secretKey = getOrCreateHardwareAesKey(alias)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val cipher = Cipher.getInstance(AES_GCM)
         val spec = GCMParameterSpec(GCM_TAG_LENGTH, iv)
         cipher.init(Cipher.DECRYPT_MODE, secretKey, spec)
 
         val plainBytes = cipher.doFinal(cipherBytes)
         val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-        SecurityDebugLog.d("AES-256-GCM", "Decrypted ${plainBytes.size}B with alias=$alias in ${ms}ms")
+        SecurityDebugLog.crypto(
+            "vault_decrypt", cipher.algorithm, "authenticated",
+            "key_bits=256 iv_bytes=${iv.size} tag_bits=$GCM_TAG_LENGTH elapsed_ms=$ms"
+        )
         return String(plainBytes, Charsets.UTF_8)
     }
 
@@ -185,28 +192,34 @@ object KeystoreManager {
      */
     fun getDevicePublicKeyBase64(): String {
         val pubKey = getOrCreateDeviceKeyPair()
+        SecurityDebugLog.crypto("device_bind_key_export", pubKey.algorithm, "exported", "curve=P-256 format=SPKI")
         return Base64.encodeToString(pubKey.encoded, Base64.NO_WRAP)
     }
 
     /**
      * Ký một mảng byte bất kỳ bằng Private Key ECDSA P-256 nằm trong Keystore
      */
-    fun signChallenge(challengeBytes: ByteArray): String {
+    fun signChallenge(challengeBytes: ByteArray): String =
+        signPayload(challengeBytes, "nfc_challenge_sign")
+
+    private fun signPayload(payload: ByteArray, action: String): String {
         val t0 = System.nanoTime()
         getOrCreateDeviceKeyPair()
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val privateKey = keyStore.getKey(KEY_ALIAS_ECDSA, null) as? PrivateKey
             ?: throw IllegalStateException("Keystore Private Key not found!")
 
-        val signature = Signature.getInstance("SHA256withECDSA").apply {
+        val signature = Signature.getInstance(DEVICE_SIGNATURE).apply {
             initSign(privateKey)
-            update(challengeBytes)
+            update(payload)
         }
 
         val signedBytes = signature.sign()
         val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-        val preview = String(challengeBytes, Charsets.UTF_8).take(40)
-        SecurityDebugLog.d("Keystore-ECDSA", "Signed (${if (isStrongBoxActive) "StrongBox" else "TEE"}) payload='$preview...' in ${ms}ms")
+        SecurityDebugLog.crypto(
+            action, signature.algorithm, "signed",
+            "curve=P-256 keystore=$ANDROID_KEYSTORE signature_bytes=${signedBytes.size} elapsed_ms=$ms"
+        )
         return Base64.encodeToString(signedBytes, Base64.NO_WRAP)
     }
 
@@ -221,7 +234,7 @@ object KeystoreManager {
         timestamp: Long
     ): String {
         val canonical = "TRANSFER:${ticketId.trim()}:${recipientEmail.trim().lowercase()}:$nonce:$timestamp"
-        return signChallenge(canonical.toByteArray(Charsets.UTF_8))
+        return signPayload(canonical.toByteArray(Charsets.UTF_8), "ticket_transfer_sign")
     }
 
     /**
@@ -234,7 +247,7 @@ object KeystoreManager {
         timestamp: Long
     ): String {
         val canonical = "BUY:${eventId.trim()}:$nonce:$timestamp"
-        return signChallenge(canonical.toByteArray(Charsets.UTF_8))
+        return signPayload(canonical.toByteArray(Charsets.UTF_8), "booking_create_sign")
     }
 
     /**

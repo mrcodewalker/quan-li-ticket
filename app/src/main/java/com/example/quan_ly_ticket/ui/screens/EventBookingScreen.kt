@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
+import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.BookingContextData
 import com.example.quan_ly_ticket.data.model.CreateOrderData
 import com.example.quan_ly_ticket.data.model.CreateOrderRequest
@@ -43,6 +44,7 @@ import com.example.quan_ly_ticket.data.model.LeaveQueueRequest
 import com.example.quan_ly_ticket.data.model.QueueData
 import com.example.quan_ly_ticket.data.model.ZoneTierInfo
 import com.example.quan_ly_ticket.security.KeystoreManager
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import com.example.quan_ly_ticket.ui.components.EventCoverImage
 import com.example.quan_ly_ticket.ui.components.FrostedIconButton
 import com.example.quan_ly_ticket.ui.components.GlassCard
@@ -115,6 +117,7 @@ fun EventBookingScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val securePrefs = remember { SecurePreferences(context) }
 
     var bookingContext by remember(event.id) { mutableStateOf<BookingContextData?>(null) }
     var isLoadingContext by remember { mutableStateOf(true) }
@@ -234,12 +237,32 @@ fun EventBookingScreen(
                     onProceedToPayment(res.body()!!.data!!)
                 } else {
                     val rawErr = res.errorBody()?.string()
-                    val parsedMsg = try {
-                        if (!rawErr.isNullOrBlank()) JSONObject(rawErr).optString("error") else null
+                    val bookingError = try {
+                        rawErr?.takeIf { it.isNotBlank() }?.let(::JSONObject)
                     } catch (_: Exception) {
                         null
                     }
-                    errorBanner = parsedMsg?.ifBlank { null } ?: res.body()?.error ?: "Không thể giữ ghế (${res.code()})"
+                    val errorCode = bookingError?.optString("errorCode")
+                    val securityOutcome = when (errorCode) {
+                        "BUY_INVALID_DEVICE_SIGNATURE" -> "device_signature_mismatch"
+                        "BUY_REPLAY_NONCE_BLOCKED" -> "replay_blocked"
+                        "BOT_BUY_ATTEMPT_BLOCKED" -> "device_proof_missing"
+                        "ANTI_SCALPING_QUOTA_EXCEEDED" -> "quota_exceeded"
+                        else -> null
+                    }
+                    if (securityOutcome != null) {
+                        SecurityDebugLog.action(
+                            securePrefs.getUserRole(), "booking_security_check", securityOutcome,
+                            failed = true, httpCode = res.code()
+                        )
+                    }
+                    errorBanner = if (errorCode == "BUY_INVALID_DEVICE_SIGNATURE") {
+                        "Khóa ký trên máy này không khớp với thiết bị đã đăng ký. Hãy đăng xuất, đăng nhập lại trên máy này rồi thử giữ ghế."
+                    } else {
+                        bookingError?.optString("error")?.ifBlank { null }
+                            ?: res.body()?.error
+                            ?: "Không thể giữ ghế (${res.code()})"
+                    }
                     if (res.code() == 409) {
                         loadContext()
                     }

@@ -4,7 +4,6 @@ import android.app.Activity
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
-import android.util.Log
 import com.example.quan_ly_ticket.data.api.ApiClient
 import com.example.quan_ly_ticket.data.model.ValidationResultData
 import kotlinx.coroutines.CoroutineScope
@@ -17,7 +16,6 @@ import kotlinx.coroutines.withContext
  * Gửi lệnh APDU tới điện thoại khách hàng (đang chạy HCE) để thực hiện giao thức Challenge-Response
  */
 object NfcReaderHelper {
-    private const val TAG = "NfcReaderHelper"
 
     // AID của SecureTicket (phải trùng với apduservice.xml)
     private val AID_SECURE_TICKET = byteArrayOf(
@@ -57,7 +55,7 @@ object NfcReaderHelper {
             flags,
             null
         )
-        Log.i(TAG, "NFC Reader Mode enabled on staff device.")
+        SecurityDebugLog.d("NFC-Reader", "Reader mode enabled")
     }
 
     /**
@@ -66,7 +64,7 @@ object NfcReaderHelper {
     fun disableNfcReader(activity: Activity) {
         val nfcAdapter = NfcAdapter.getDefaultAdapter(activity) ?: return
         nfcAdapter.disableReaderMode(activity)
-        Log.i(TAG, "NFC Reader Mode disabled.")
+        SecurityDebugLog.d("NFC-Reader", "Reader mode disabled")
     }
 
     private suspend fun processNfcTag(
@@ -150,7 +148,7 @@ object NfcReaderHelper {
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Lỗi trao đổi NFC: ${e.message}")
+            SecurityDebugLog.w("NFC-Reader", "NFC exchange failed")
             withContext(Dispatchers.Main) {
                 onResult(false, "Lỗi kết nối NFC: ${e.message}", null)
             }

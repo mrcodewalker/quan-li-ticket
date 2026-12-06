@@ -5,7 +5,9 @@ import com.example.quan_ly_ticket.BuildConfig
 import com.example.quan_ly_ticket.data.local.SecurePreferences
 import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
+import com.example.quan_ly_ticket.security.SecurityDebugLog
+import retrofit2.Invocation
+import java.io.IOException
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
@@ -35,18 +37,6 @@ object ApiClient {
             .replace(":", "")
             .take(16)
 
-        // Phase 1 (FR-07): Bảo vệ Logcat - Không in Body chứa mật khẩu, JWT hay qr_secret_seed ra Logcat
-        val loggingInterceptor = HttpLoggingInterceptor().apply {
-            level = if (BuildConfig.DEBUG) {
-                HttpLoggingInterceptor.Level.HEADERS
-            } else {
-                HttpLoggingInterceptor.Level.NONE
-            }
-            redactHeader("Authorization")
-            redactHeader("X-Device-Signature")
-            redactHeader("X-Device-Integrity")
-        }
-
         val clientBuilder = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -63,11 +53,28 @@ object ApiClient {
                     requestBuilder.header("Authorization", "Bearer $token")
                 }
                 val req = requestBuilder.build()
-                val response = chain.proceed(req)
-                com.example.quan_ly_ticket.security.SecurityDebugLog.d(
-                    "HTTP-Sec",
-                    "${req.method} ${req.url.encodedPath} -> ${response.code} (ts=$ts, nonce=${nonce.take(8)}...)"
-                )
+                val action = if (BuildConfig.DEBUG) {
+                    req.tag(Invocation::class.java)?.method()?.getAnnotation(SecurityAction::class.java)?.name
+                } else {
+                    null
+                }
+                val role = if (action != null && !token.isNullOrEmpty()) securePrefs.getUserRole() else null
+                val response = try {
+                    chain.proceed(req)
+                } catch (error: IOException) {
+                    if (action != null) {
+                        val cancelled = chain.call().isCanceled()
+                        val outcome = if (cancelled) "cancelled" else "transport_error"
+                        SecurityDebugLog.action(role, action, outcome, failed = !cancelled)
+                    }
+                    throw error
+                }
+                if (action != null) {
+                    val transport = response.handshake?.let {
+                        "${it.tlsVersion.javaName} cipher_suite=${it.cipherSuite.javaName}"
+                    } ?: "http"
+                    SecurityDebugLog.http(role, action, response.code, transport)
+                }
                 // Anti-Time-Cheat: Đồng bộ kiểm tra độ lệch đồng hồ với Server Date Header
                 response.headers.getDate("Date")?.let { serverDate ->
                     com.example.quan_ly_ticket.security.SecurityCheck.recordServerTimeDrift(serverDate.time)
@@ -75,7 +82,6 @@ object ApiClient {
                 response
             }
             .authenticator(TokenAuthenticator(appContext) { baseUrl })
-            .addInterceptor(loggingInterceptor)
 
         if (enableCertificatePinning && baseUrl.startsWith("https://")) {
             clientBuilder.certificatePinner(certificatePinner)

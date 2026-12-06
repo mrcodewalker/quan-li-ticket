@@ -2,7 +2,7 @@ package com.example.quan_ly_ticket.service
 
 import android.nfc.cardemulation.HostApduService
 import android.os.Bundle
-import android.util.Log
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import com.example.quan_ly_ticket.security.KeystoreManager
 
 /**
@@ -12,8 +12,6 @@ import com.example.quan_ly_ticket.security.KeystoreManager
 class SecureTicketHceService : HostApduService() {
 
     companion object {
-        private const val TAG = "SecureTicketHce"
-
         // APDU Status Words
         private val STATUS_SUCCESS = byteArrayOf(0x90.toByte(), 0x00.toByte())
         private val STATUS_FAILED = byteArrayOf(0x6F.toByte(), 0x00.toByte())
@@ -26,14 +24,13 @@ class SecureTicketHceService : HostApduService() {
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
         if (commandApdu == null || commandApdu.size < 4) {
+            SecurityDebugLog.action("CUSTOMER", "nfc_present", "invalid_command", failed = true)
             return STATUS_FAILED
         }
 
-        Log.d(TAG, "Received APDU: ${commandApdu.joinToString(" ") { "%02X".format(it) }}")
-
         // 1. Kiểm tra lệnh SELECT AID: 00 A4 04 00 [Length] [AID]
         if (commandApdu[0] == 0x00.toByte() && commandApdu[1] == 0xA4.toByte()) {
-            Log.i(TAG, "APDU SELECT AID matched. Responding OK.")
+            SecurityDebugLog.action("CUSTOMER", "nfc_select", "accepted")
             return STATUS_SUCCESS
         }
 
@@ -43,25 +40,29 @@ class SecureTicketHceService : HostApduService() {
                 val challengeLength = commandApdu[4].toInt() and 0xFF
                 val challengeBytes = commandApdu.copyOfRange(5, 5 + challengeLength)
 
-                Log.i(TAG, "Signing challenge using Android Keystore Private Key...")
                 val signatureBase64 = KeystoreManager.signChallenge(challengeBytes)
 
                 val responsePayload = (activeTicketId ?: "NO_ACTIVE_TICKET") + "|" + signatureBase64
                 val responseBytes = responsePayload.toByteArray(Charsets.UTF_8)
 
                 // Ghép payload phản hồi với mã trạng thái 0x9000
+                SecurityDebugLog.action(
+                    "CUSTOMER", "nfc_present",
+                    if (activeTicketId == null) "no_active_ticket" else "challenge_signed"
+                )
                 return responseBytes + STATUS_SUCCESS
             } catch (e: Exception) {
-                Log.e(TAG, "Error generating challenge response: ${e.message}")
+                SecurityDebugLog.action("CUSTOMER", "nfc_present", "sign_failed", failed = true)
                 return STATUS_FAILED
             }
         }
 
+        SecurityDebugLog.action("CUSTOMER", "nfc_present", "unsupported_command", failed = true)
         return STATUS_FAILED
     }
 
     override fun onDeactivated(reason: Int) {
-        Log.i(TAG, "NFC HCE link deactivated. Reason: $reason")
+        SecurityDebugLog.action("CUSTOMER", "nfc_link", "deactivated")
     }
 }
 

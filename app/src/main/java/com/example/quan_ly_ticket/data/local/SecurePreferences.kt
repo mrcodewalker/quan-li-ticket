@@ -1,5 +1,6 @@
 package com.example.quan_ly_ticket.data.local
 
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
@@ -56,6 +57,7 @@ class SecurePreferences(private val context: Context) {
     fun getAccessToken(): String? = prefs.getString("access_token", null)
 
     fun setBiometricEnabled(enabled: Boolean) {
+        SecurityDebugLog.action(getUserRole(), "biometric_setting", if (enabled) "enabled" else "disabled")
         prefs.edit().putBoolean("biometric_enabled", enabled).apply()
     }
 
@@ -130,6 +132,7 @@ class SecurePreferences(private val context: Context) {
     }
 
     fun clear() {
+        SecurityDebugLog.action(getUserRole(), "session_clear", "cleared")
         prefs.edit().clear().apply()
     }
 }

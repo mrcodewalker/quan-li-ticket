@@ -1,5 +1,6 @@
     package com.example.quan_ly_ticket.ui.screens
 
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -80,7 +81,7 @@ fun LoginScreen(
         if (res.isSuccessful && res.body()?.success == true && res.body()?.data != null) {
             val loginData = res.body()!!.data!!
 
-            withContext(Dispatchers.IO) {
+            val deviceBound = withContext(Dispatchers.IO) {
                 securePrefs.saveAuthTokens(
                     accessToken = loginData.accessToken,
                     refreshToken = loginData.refreshToken,
@@ -102,10 +103,14 @@ fun LoginScreen(
                         identityNumberMasked = "079204***889"
                     )
                 )
-                try {
+                val bound = try {
                     val pubKeyBase64 = KeystoreManager.getDevicePublicKeyBase64()
-                    api.bindDevice(BindDeviceRequest(pubKeyBase64))
+                    val bindResponse = api.bindDevice(BindDeviceRequest(pubKeyBase64))
+                    bindResponse.isSuccessful && bindResponse.body()?.success == true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (_: Exception) {
+                    false
                 }
                 try {
                     val pubRes = api.getServerPublicKey()
@@ -114,9 +119,19 @@ fun LoginScreen(
                     }
                 } catch (_: Exception) {
                 }
+                bound
             }
 
-            Toast.makeText(context, "Đăng nhập thành công!", Toast.LENGTH_SHORT).show()
+            if (deviceBound) {
+                Toast.makeText(context, "Đăng nhập thành công!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    context,
+                    "Đăng nhập thành công nhưng chưa đăng ký được khóa thiết bị. Hãy thử đăng nhập lại nếu không giữ được ghế.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            SecurityDebugLog.action(loginData.user.role, "session_start", "authenticated")
             onLoginSuccess(loginData.user.role)
         } else {
             errorMessage = res.body()?.error ?: "Đăng nhập thất bại (${res.code()})"
