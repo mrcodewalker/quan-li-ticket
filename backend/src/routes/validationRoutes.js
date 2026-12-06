@@ -30,28 +30,41 @@ setInterval(cleanExpiredChallenges, 30000);
  * Soát vé bằng mã QR động (Staff / Inspector)
  */
 router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 'ORGANIZER'), async (req, res) => {
+  const checks = {
+    json_structure: 'not_run',
+    server_signature: 'not_run',
+    totp: 'not_run',
+    anti_replay: 'not_run'
+  };
+  const respond = (status, body) => res.status(status).json({ ...body, checks });
   const { qrString } = req.body;
   const { ip, userAgent } = getClientInfo(req);
 
   if (!qrString) {
-    return res.status(400).json({ success: false, error: 'qrString is required.' });
+    checks.json_structure = 'fail';
+    return respond(400, { success: false, error: 'qrString is required.' });
   }
 
   let parsedQr;
   try {
     parsedQr = typeof qrString === 'string' ? JSON.parse(qrString) : qrString;
   } catch (e) {
-    return res.status(400).json({ success: false, error: 'Invalid QR string format.' });
+    checks.json_structure = 'fail';
+    return respond(400, { success: false, error: 'Invalid QR string format.' });
   }
 
-  const { tId, ts, totp } = parsedQr;
+  const { tId, ts, totp } = parsedQr ?? {};
 
   if (!tId || ts === undefined || !totp) {
-    return res.status(400).json({ success: false, error: 'Missing required QR fields (tId, ts, totp).' });
+    checks.json_structure = 'fail';
+    return respond(400, { success: false, error: 'Missing required QR fields (tId, ts, totp).' });
   }
 
-  const conn = await pool.getConnection();
+  checks.json_structure = 'pass';
+
+  let conn;
   try {
+    conn = await pool.getConnection();
     await conn.beginTransaction();
 
     const [rows] = await conn.execute(
@@ -67,12 +80,13 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
 
     if (rows.length === 0) {
       await conn.rollback();
-      return res.status(404).json({ success: false, error: 'Ticket not found.' });
+      return respond(404, { success: false, error: 'Ticket not found.' });
     }
 
     const ticket = rows[0];
 
     // 1. Kiểm tra trạng thái vé: Chống Double-Use / Replay Attack
+    checks.anti_replay = ticket.status === 'USED' ? 'fail' : 'pass';
     if (ticket.status === 'USED') {
       await conn.execute(
         `INSERT INTO validation_logs (id, ticket_id, staff_id, method, result, notes)
@@ -90,7 +104,7 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
         details: { ticketId: ticket.id, usedAt: ticket.used_at }
       });
 
-      return res.status(409).json({
+      return respond(409, {
         success: false,
         result: 'FAILED_ALREADY_USED',
         error: `Ticket has already been used on ${ticket.used_at}.`
@@ -105,7 +119,7 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
       );
       await conn.commit();
 
-      return res.status(400).json({
+      return respond(400, {
         success: false,
         result: 'FAILED_REVOKED',
         error: `Ticket is not valid. Status: ${ticket.status}`
@@ -114,6 +128,7 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
 
     // 2. Kiểm tra Dynamic TOTP QR Code (xoay vòng mỗi 30s)
     const qrCheck = verifyDynamicQrPayload(ticket.id, parseInt(ts), totp, ticket.qr_secret_seed);
+    checks.totp = qrCheck.valid ? 'pass' : 'fail';
     if (!qrCheck.valid) {
       await conn.execute(
         `INSERT INTO validation_logs (id, ticket_id, staff_id, method, result, notes)
@@ -122,7 +137,7 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
       );
       await conn.commit();
 
-      return res.status(400).json({
+      return respond(400, {
         success: false,
         result: 'FAILED_INVALID_SIG',
         error: `Dynamic QR verification failed: ${qrCheck.reason}`
@@ -139,6 +154,7 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
     );
     const isSigValid = verifyServerSignature(canonical, ticket.server_signature);
 
+    checks.server_signature = isSigValid ? 'pass' : 'fail';
     if (!isSigValid) {
       await conn.execute(
         `INSERT INTO validation_logs (id, ticket_id, staff_id, method, result, notes)
@@ -156,7 +172,7 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
         details: { ticketId: ticket.id }
       });
 
-      return res.status(400).json({
+      return respond(400, {
         success: false,
         result: 'FAILED_INVALID_SIG',
         error: 'CRITICAL: Ticket digital signature is forged or invalid!'
@@ -192,7 +208,7 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
       }
     });
 
-    res.json({
+    respond(200, {
       success: true,
       result: 'SUCCESS',
       message: 'Ticket successfully verified and checked in!',
@@ -204,11 +220,11 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
       }
     });
   } catch (error) {
-    await conn.rollback();
+    await conn?.rollback();
     console.error('[Validation] QR check error:', error);
-    res.status(500).json({ success: false, error: 'Internal server error during validation.' });
+    respond(500, { success: false, error: 'Internal server error during validation.' });
   } finally {
-    conn.release();
+    conn?.release();
   }
 });
 

@@ -8,7 +8,15 @@ data class ApiResponse<T>(
     @SerializedName("message") val message: String? = null,
     @SerializedName("error") val error: String? = null,
     @SerializedName("result") val result: String? = null,
-    @SerializedName("data") val data: T? = null
+    @SerializedName("data") val data: T? = null,
+    @SerializedName("checks") val checks: QrValidationChecks? = null
+)
+
+data class QrValidationChecks(
+    @SerializedName("json_structure") val jsonStructure: String? = null,
+    @SerializedName("server_signature") val serverSignature: String? = null,
+    @SerializedName("totp") val totp: String? = null,
+    @SerializedName("anti_replay") val antiReplay: String? = null
 )
 
 // --- Auth & Dual-Token Models ---

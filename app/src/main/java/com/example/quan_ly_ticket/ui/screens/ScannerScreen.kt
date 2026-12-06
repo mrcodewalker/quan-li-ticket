@@ -1,5 +1,6 @@
 package com.example.quan_ly_ticket.ui.screens
 
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -52,6 +53,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.quan_ly_ticket.data.api.ApiClient
+import com.example.quan_ly_ticket.data.model.ApiResponse
+import com.example.quan_ly_ticket.data.model.QrValidationChecks
 import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.ValidateQrRequest
 import com.example.quan_ly_ticket.data.model.ValidationResultData
@@ -63,7 +66,8 @@ import com.example.quan_ly_ticket.ui.theme.TerminalTextCyan
 import com.example.quan_ly_ticket.ui.theme.TerminalTextEmerald
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.ResultPoint
-import com.google.gson.JsonParser
+import com.google.gson.Gson
+import com.google.gson.JsonParseException
 import com.journeyapps.barcodescanner.BarcodeCallback
 import com.journeyapps.barcodescanner.BarcodeResult
 import com.journeyapps.barcodescanner.BarcodeView
@@ -79,6 +83,7 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val gson = remember { Gson() }
 
     val operatorRole = remember(context) { SecurePreferences(context).getUserRole()?.uppercase() }
     val nfcAllowedForRole = operatorRole == "STAFF" || operatorRole == "ADMIN"
@@ -117,6 +122,9 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
     ) { granted ->
         hasRequestedCameraPermission = true
         cameraPermissionGranted = granted
+        SecurityDebugLog.action(
+            operatorRole, "gate_camera_permission", if (granted) "granted" else "denied", failed = !granted
+        )
         cameraPermissionDenied = !granted
     }
 
@@ -136,8 +144,31 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    fun processValidation(qrString: String) {
+    fun reportQrChecks(checks: QrValidationChecks) {
+        fun report(name: String, value: String?): Boolean? {
+            val outcome = when (value) {
+                "pass", "fail", "not_run" -> value
+                else -> "unknown"
+            }
+            SecurityDebugLog.action(operatorRole, name, outcome, failed = outcome == "fail")
+            return when (outcome) {
+                "pass" -> true
+                "fail" -> false
+                else -> null
+            }
+        }
+
+        check1Json = report("gate_qr_check_json_structure", checks.jsonStructure)
+        check2Ecdsa = report("gate_qr_check_server_signature", checks.serverSignature)
+        check3Totp = report("gate_qr_check_totp", checks.totp)
+        check4Replay = report("gate_qr_check_anti_replay", checks.antiReplay)
+    }
+
+    fun processValidation(qrString: String, fromCamera: Boolean) {
         if (qrString.isBlank() || isValidating) return
+        SecurityDebugLog.action(
+            operatorRole, "gate_qr_capture", if (fromCamera) "camera_decoded" else "manual_submitted"
+        )
         isValidating = true
         validationMethod = "QR"
         validationResult = null
@@ -155,43 +186,68 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
                     parsed.optString("tId").isNotBlank() &&
                     parsed.has("ts") &&
                     parsed.optString("totp").isNotBlank()
+                if (check1Json == false) {
+                    SecurityDebugLog.action(operatorRole, "gate_qr_format", "invalid", failed = true)
+                }
 
                 val response = ApiClient.getService(context).validateQr(ValidateQrRequest(qrString.trim()))
                 gateLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
-                if (response.isSuccessful && response.body()?.success == true) {
-                    check2Ecdsa = true
-                    check3Totp = true
-                    check4Replay = true
+                val errorResponse = if (!response.isSuccessful) {
+                    val rawError = response.errorBody()?.string()
+                    try {
+                        gson.fromJson(rawError, ApiResponse::class.java)
+                    } catch (_: JsonParseException) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                val checks = response.body()?.checks ?: errorResponse?.checks
+                val accepted = response.isSuccessful && response.body()?.success == true
+                SecurityDebugLog.action(
+                    operatorRole, "gate_qr_result", if (accepted) "accepted" else "rejected",
+                    failed = !accepted, httpCode = response.code()
+                )
+                if (accepted) {
                     validationResult = true to (response.body()?.message ?: "Vé hợp lệ!")
                     verifiedData = response.body()?.data
                 } else {
-                    val rawError = response.errorBody()?.string()
-                    val parsedError = try {
-                        if (!rawError.isNullOrBlank()) JsonParser.parseString(rawError).asJsonObject.get("error")?.asString else null
-                    } catch (_: Exception) { null }
-                    val errorMessage = parsedError ?: response.body()?.error ?: "Xác thực thất bại (${response.code()})"
-                    when {
-                        response.code() == 409 || errorMessage.contains("already been used", true) -> {
-                            check2Ecdsa = true
-                            check3Totp = true
-                            check4Replay = false
-                        }
-                        errorMessage.contains("Dynamic QR", true) || errorMessage.contains("TOTP", true) -> {
-                            check2Ecdsa = null
-                            check3Totp = false
-                            check4Replay = true
-                        }
-                        else -> {
-                            check2Ecdsa = false
-                            check3Totp = true
-                            check4Replay = true
-                        }
-                    }
+                    val errorMessage = errorResponse?.error ?: response.body()?.error
+                        ?: "Xác thực thất bại (${response.code()})"
                     validationResult = false to errorMessage
                 }
+
+                val reportedChecks = when {
+                    checks != null -> checks
+                    accepted -> {
+                        // The QR endpoint accepts a check-in only after all four checks pass.
+                        SecurityDebugLog.action(
+                            operatorRole, "gate_qr_checks", "derived_from_acceptance", httpCode = response.code()
+                        )
+                        QrValidationChecks(
+                            jsonStructure = "pass",
+                            serverSignature = "pass",
+                            totp = "pass",
+                            antiReplay = "pass"
+                        )
+                    }
+                    else -> {
+                        SecurityDebugLog.action(
+                            operatorRole, "gate_qr_checks", "unavailable", httpCode = response.code()
+                        )
+                        QrValidationChecks()
+                    }
+                }
+                reportQrChecks(reportedChecks)
             } catch (exception: Exception) {
-                if (exception is CancellationException) throw exception
+                if (exception is CancellationException) {
+                    SecurityDebugLog.action(operatorRole, "gate_qr_result", "cancelled")
+                    reportQrChecks(QrValidationChecks())
+                    throw exception
+                }
+                SecurityDebugLog.action(operatorRole, "gate_qr_result", "request_failed", failed = true)
+                reportQrChecks(QrValidationChecks())
                 gateLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 validationResult = false to "Lỗi kết nối: ${exception.message ?: "Không thể kết nối máy chủ"}"
             } finally {
@@ -200,7 +256,9 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
         }
     }
 
-    val latestProcessValidation by rememberUpdatedState<(String) -> Unit>({ qr -> processValidation(qr) })
+    val latestProcessValidation by rememberUpdatedState<(String) -> Unit>({ qr ->
+        processValidation(qr, fromCamera = true)
+    })
 
     DisposableEffect(lifecycleOwner, currentMode, cameraPermissionGranted, barcodeView) {
         val view = barcodeView
@@ -217,6 +275,7 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
             view.setUseTextureView(true)
             view.setDecoderFactory(DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE)))
             view.decodeSingle(callback)
+            SecurityDebugLog.action(operatorRole, "gate_qr_scanner", "decoder_armed")
 
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
@@ -243,6 +302,9 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
     DisposableEffect(activity, currentMode, nfcAllowedForRole) {
         if (activity != null && currentMode == ScannerMode.NFC && nfcAllowedForRole) {
             NfcReaderHelper.enableNfcReader(activity, scope) { success, message, data ->
+                SecurityDebugLog.action(
+                    operatorRole, "gate_nfc_result", if (success) "accepted" else "rejected", failed = !success
+                )
                 isValidating = false
                 validationMethod = "NFC HCE"
                 validationResult = success to message
@@ -422,7 +484,7 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
                 onSubmitManual = {
                     scanLocked.set(true)
                     barcodeView?.stopDecoding()
-                    processValidation(manualQrInput)
+                    processValidation(manualQrInput, fromCamera = false)
                 },
                 onScanAgain = ::clearValidation
             )
