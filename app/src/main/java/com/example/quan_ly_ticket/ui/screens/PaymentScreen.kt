@@ -53,6 +53,7 @@ import java.text.DecimalFormat
 fun PaymentScreen(
     order: CreateOrderData,
     onPaymentSuccess: (Ticket) -> Unit,
+    onGoToWallet: () -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
@@ -65,7 +66,6 @@ fun PaymentScreen(
     var isPollingManual by remember { mutableStateOf(false) }
     var paymentStatusText by remember { mutableStateOf("Đang chờ thanh toán chuyển khoản...") }
     var successTicket by remember { mutableStateOf<Ticket?>(null) }
-    var successVia by remember { mutableStateOf("Chuyển khoản Napas 247 · SePay") }
 
     fun enrichTicket(raw: Ticket): Ticket {
         return raw.copy(
@@ -160,7 +160,6 @@ fun PaymentScreen(
                         fullTicket = enrichTicket(fullTicket)
                         persistTicketToVault(fullTicket)
 
-                        successVia = "Chuyển khoản Napas 247 · SePay"
                         successTicket = fullTicket
                         break
                     } else if (statusData.status == "EXPIRED") {
@@ -173,6 +172,18 @@ fun PaymentScreen(
                 if (e is kotlinx.coroutines.CancellationException) throw e
             }
         }
+    }
+
+    successTicket?.let { ticket ->
+        TicketSuccessScreen(
+            ticket = ticket,
+            title = "Đặt vé thành công",
+            subtitle = "Thanh toán đã được xác nhận.",
+            orderSummary = "Mã đơn #${order.orderCode} · ${formatter.format(order.amount)} ₫",
+            onGoToWallet = onGoToWallet,
+            onViewTicket = { onPaymentSuccess(ticket) }
+        )
+        return
     }
 
     AppBackground {
@@ -507,7 +518,6 @@ fun PaymentScreen(
                                 if (data.status == "PAID" && data.ticket != null) {
                                     val enriched = enrichTicket(data.ticket)
                                     persistTicketToVault(enriched)
-                                    successVia = "Chuyển khoản Napas 247 · SePay"
                                     successTicket = enriched
                                 } else {
                                     Toast.makeText(context, "Trạng thái hiện tại: ${data.status}. Hệ thống vẫn đang lắng nghe Webhook.", Toast.LENGTH_SHORT).show()
@@ -542,21 +552,4 @@ fun PaymentScreen(
     }
 }
 
-    // Overlay ăn mừng thanh toán thành công (thay cho Toast)
-    androidx.compose.animation.AnimatedVisibility(
-        visible = successTicket != null,
-        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300))
-    ) {
-        successTicket?.let { t ->
-            PaymentSuccessOverlay(
-                ticket = t,
-                amount = order.amount,
-                orderCode = order.orderCode,
-                paidVia = successVia,
-                onViewTicket = { onPaymentSuccess(t) },
-                onGoHome = onCancel
-            )
-        }
-    }
 }
-

@@ -395,6 +395,10 @@ class MainActivity : FragmentActivity() {
                                                 selectedTicket = ticket
                                                 currentScreen = Screen.TICKET_DETAIL
                                             },
+                                            onGoToWallet = {
+                                                homeTab = NavigationTab.TICKETS
+                                                currentScreen = Screen.HOME
+                                            },
                                             onCancel = {
                                                 currentScreen = Screen.HOME
                                             }
@@ -410,6 +414,10 @@ class MainActivity : FragmentActivity() {
                                             ticket = ticket,
                                             onRequireBiometric = { title, subtitle, onVerified ->
                                                 requestBiometricAuth(title, subtitle, onVerified)
+                                            },
+                                            onCheckInDone = {
+                                                homeTab = NavigationTab.TICKETS
+                                                currentScreen = Screen.HOME
                                             },
                                             onBack = { currentScreen = Screen.HOME }
                                         )

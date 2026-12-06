@@ -5,6 +5,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -43,7 +44,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.model.Ticket
 import kotlinx.coroutines.delay
-import java.text.DecimalFormat
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
@@ -58,20 +58,20 @@ private data class ConfettiPiece(
 )
 
 /**
- * Celebratory payment success overlay: dark emerald-to-navy gradient, ripple rings,
+ * Ticket confirmation screen: dark emerald-to-navy gradient, ripple rings,
  * animated checkmark, confetti burst, and shimmering ticket pass sized to fit the screen.
  */
 @Composable
-fun PaymentSuccessOverlay(
+internal fun TicketSuccessScreen(
     ticket: Ticket,
-    amount: Double,
-    orderCode: String,
-    paidVia: String,
-    onViewTicket: () -> Unit,
-    onGoHome: () -> Unit
+    title: String,
+    subtitle: String,
+    onGoToWallet: () -> Unit,
+    orderSummary: String? = null,
+    onViewTicket: (() -> Unit)? = null
 ) {
+    BackHandler(onBack = onGoToWallet)
     val context = LocalContext.current
-    val formatter = remember { DecimalFormat("#,###") }
 
     // Subtle haptic confirmation
     LaunchedEffect(Unit) {
@@ -235,7 +235,7 @@ fun PaymentSuccessOverlay(
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Thanh toán thành công!",
+                text = title,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White,
@@ -243,7 +243,7 @@ fun PaymentSuccessOverlay(
                 modifier = Modifier.alpha(checkProgress.value)
             )
             Text(
-                text = "${formatter.format(amount)} ₫ · $paidVia",
+                text = subtitle,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TextStyle(fontFeatureSettings = "tnum"),
@@ -251,13 +251,15 @@ fun PaymentSuccessOverlay(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 4.dp).alpha(checkProgress.value)
             )
-            Text(
-                text = "Mã đơn #$orderCode · Vé đã sẵn sàng trong ví",
-                fontSize = 11.sp,
-                color = Color(0xFFCBD5E1),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 3.dp).alpha(checkProgress.value)
-            )
+            if (orderSummary != null) {
+                Text(
+                    text = orderSummary,
+                    fontSize = 11.sp,
+                    color = Color(0xFFCBD5E1),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 3.dp).alpha(checkProgress.value)
+                )
+            }
 
             Spacer(modifier = Modifier.height(20.dp))
 
@@ -335,20 +337,22 @@ fun PaymentSuccessOverlay(
                             ) {
                                 Icon(Icons.Default.VerifiedUser, null, tint = Color(0xFF15803D), modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("HỢP LỆ", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF15803D))
+                                Text(if (ticket.status == "USED") "ĐÃ DÙNG" else "HỢP LỆ", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF15803D))
                             }
                         }
                     }
 
-                    Text(
-                        text = "Vé đã được lưu an toàn trong ví vé trên thiết bị của bạn.",
-                        fontSize = 10.sp,
-                        color = Color(0xFF6A7283),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                    )
+                    if (onViewTicket != null) {
+                        Text(
+                            text = "Vé đã sẵn sàng trong ví vé.",
+                            fontSize = 10.sp,
+                            color = Color(0xFF6A7283),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                        )
+                    }
                 }
             }
 
@@ -356,7 +360,7 @@ fun PaymentSuccessOverlay(
             Spacer(modifier = Modifier.height(16.dp))
 
             Button(
-                onClick = onViewTicket,
+                onClick = onViewTicket ?: onGoToWallet,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
@@ -367,16 +371,18 @@ fun PaymentSuccessOverlay(
                     contentColor = Color(0xFF064E3B)
                 )
             ) {
-                Text("Xem vé & mã QR ngay", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                Text(if (onViewTicket != null) "Xem vé & mã QR ngay" else "Về ví vé", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
             }
 
-            TextButton(
-                onClick = onGoHome,
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 44.dp)
-                    .alpha(cardAlpha.value)
-            ) {
-                Text("Về trang chủ", color = Color(0xFFCBD5E1), fontWeight = FontWeight.Bold)
+            if (onViewTicket != null) {
+                TextButton(
+                    onClick = onGoToWallet,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .alpha(cardAlpha.value)
+                ) {
+                    Text("Về ví vé", color = Color(0xFFCBD5E1), fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

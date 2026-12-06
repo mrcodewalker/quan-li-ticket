@@ -65,6 +65,7 @@ import java.util.UUID
 fun TicketDetailScreen(
     ticket: Ticket,
     onRequireBiometric: (title: String, subtitle: String, onVerified: () -> Unit) -> Unit = { _, _, ok -> ok() },
+    onCheckInDone: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -72,6 +73,10 @@ fun TicketDetailScreen(
 
     var currentTicket by remember(ticket) { mutableStateOf<Ticket?>(ticket) }
     var statusConfirmed by remember(ticket.id) { mutableStateOf(false) }
+    val canShowCheckInSuccess = ticket.status == "ACTIVE" || ticket.status == null
+    val showCheckInSuccess by remember(ticket, canShowCheckInSuccess) {
+        derivedStateOf { canShowCheckInSuccess && currentTicket?.status == "USED" }
+    }
     val nowMillis by produceState(System.currentTimeMillis()) {
         while (isActive) {
             value = System.currentTimeMillis()
@@ -103,7 +108,7 @@ fun TicketDetailScreen(
     LaunchedEffect(ticket.id, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val api = ApiClient.getService(context)
-            while (isActive) {
+            while (isActive && !showCheckInSuccess) {
                 try {
                     val response = api.getMyTickets()
                     val tickets = response.body()?.takeIf { response.isSuccessful && it.success }?.data
@@ -201,6 +206,16 @@ fun TicketDetailScreen(
 
             delay(1000L)
         }
+    }
+
+    if (showCheckInSuccess) {
+        TicketSuccessScreen(
+            ticket = detailTicket,
+            title = "Quét vé thành công",
+            subtitle = "Bạn đã check-in tại cổng.",
+            onGoToWallet = onCheckInDone
+        )
+        return
     }
 
     AppBackground {
