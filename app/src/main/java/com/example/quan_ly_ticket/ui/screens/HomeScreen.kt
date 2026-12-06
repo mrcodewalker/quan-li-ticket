@@ -51,6 +51,7 @@ import com.example.quan_ly_ticket.data.model.RefreshTokenRequest
 import com.example.quan_ly_ticket.data.model.Ticket
 import com.example.quan_ly_ticket.data.model.TicketAvailability
 import com.example.quan_ly_ticket.data.model.availabilityAt
+import com.example.quan_ly_ticket.data.model.isDiscoverableAt
 import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.security.SecurityCheck
 import com.example.quan_ly_ticket.ui.components.CryptoTerminalBox
@@ -93,7 +94,7 @@ fun HomeScreen(
 
     var events by remember { mutableStateOf<List<Event>>(emptyList()) }
     var myTickets by remember { mutableStateOf<List<Ticket>>(emptyList()) }
-    var ticketClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var currentTimeMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isLoading by remember { mutableStateOf(false) }
     var incomingTicketBanner by remember { mutableStateOf<Ticket?>(null) }
     var waitingQueueEventId by remember { mutableStateOf<String?>(null) }
@@ -199,7 +200,7 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         while (isActive) {
             delay(5000L)
-            ticketClock = System.currentTimeMillis()
+            currentTimeMillis = System.currentTimeMillis()
             if (!hasLoadedInitialTickets) continue
             try {
                 val api = ApiClient.getService(context)
@@ -255,8 +256,11 @@ fun HomeScreen(
         }
     }
 
-    val ticketsWithAvailability = remember(myTickets, ticketClock) {
-        myTickets.map { it to it.availabilityAt(ticketClock) }
+    val discoverableEvents = remember(events, currentTimeMillis) {
+        events.filter { it.isDiscoverableAt(currentTimeMillis) }
+    }
+    val ticketsWithAvailability = remember(myTickets, currentTimeMillis) {
+        myTickets.map { it to it.availabilityAt(currentTimeMillis) }
     }
     val activeTicketCount = ticketsWithAvailability.count { (_, availability) -> availability == TicketAvailability.VALID }
 
@@ -280,7 +284,7 @@ fun HomeScreen(
                         userName = userName,
                         userRole = userRole,
                         ticketCount = activeTicketCount,
-                        events = events,
+                        events = discoverableEvents,
                         isLoading = isLoading,
                         onRefresh = { refreshData() },
                         onOpenSettings = { onSelectTab(NavigationTab.SETTINGS) },
