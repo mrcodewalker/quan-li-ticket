@@ -1,86 +1,133 @@
 package com.example.quan_ly_ticket.ui.screens
 
+import android.Manifest
 import android.app.Activity
-import android.widget.Toast
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.animation.*
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Nfc
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.example.quan_ly_ticket.data.api.ApiClient
 import com.example.quan_ly_ticket.data.model.ValidateQrRequest
 import com.example.quan_ly_ticket.data.model.ValidationResultData
 import com.example.quan_ly_ticket.security.NfcReaderHelper
-import com.example.quan_ly_ticket.ui.components.FrostedIconButton
-import com.example.quan_ly_ticket.ui.theme.*
+import com.example.quan_ly_ticket.ui.theme.PrimaryBlue
+import com.example.quan_ly_ticket.ui.theme.PrimaryNavy
+import com.example.quan_ly_ticket.ui.theme.ScannerSuccess
+import com.example.quan_ly_ticket.ui.theme.TerminalTextCyan
+import com.example.quan_ly_ticket.ui.theme.TerminalTextEmerald
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.ResultPoint
+import com.google.gson.JsonParser
+import com.journeyapps.barcodescanner.BarcodeCallback
+import com.journeyapps.barcodescanner.BarcodeResult
+import com.journeyapps.barcodescanner.BarcodeView
+import com.journeyapps.barcodescanner.DefaultDecoderFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
-fun ScannerScreen(
-    onBack: () -> Unit
-) {
+fun ScannerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
+    var currentMode by remember { mutableStateOf(ScannerMode.QR) }
     var isFlashOn by remember { mutableStateOf(false) }
-    var currentMode by remember { mutableStateOf("qr") } // "qr" or "nfc"
+    var showManualInput by remember { mutableStateOf(false) }
+    var manualQrInput by remember { mutableStateOf("") }
+    var cameraPermissionGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    var cameraPermissionDenied by remember { mutableStateOf(false) }
+    var hasRequestedCameraPermission by remember { mutableStateOf(false) }
+    var barcodeView by remember { mutableStateOf<BarcodeView?>(null) }
+    var barcodeCallback by remember { mutableStateOf<BarcodeCallback?>(null) }
+    val scanLocked = remember { AtomicBoolean(false) }
+
     var isValidating by remember { mutableStateOf(false) }
     var validationResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var verifiedData by remember { mutableStateOf<ValidationResultData?>(null) }
     var validationMethod by remember { mutableStateOf("QR") }
-    var showManualInput by remember { mutableStateOf(false) }
-    var manualQrInput by remember { mutableStateOf("") }
     var check1Json by remember { mutableStateOf<Boolean?>(null) }
     var check2Ecdsa by remember { mutableStateOf<Boolean?>(null) }
     var check3Totp by remember { mutableStateOf<Boolean?>(null) }
     var check4Replay by remember { mutableStateOf<Boolean?>(null) }
     var gateLatencyMs by remember { mutableLongStateOf(0L) }
 
-    // NFC Reader Mode Registration
-    DisposableEffect(activity, currentMode) {
-        if (activity != null && currentMode == "nfc") {
-            NfcReaderHelper.enableNfcReader(activity, scope) { isSuccess, message, data ->
-                isValidating = false
-                validationMethod = "NFC_HCE"
-                validationResult = Pair(isSuccess, message)
-                verifiedData = data
-            }
-        }
-        onDispose {
-            if (activity != null) {
-                NfcReaderHelper.disableNfcReader(activity)
-            }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasRequestedCameraPermission = true
+        cameraPermissionGranted = granted
+        cameraPermissionDenied = !granted
+    }
+
+    LaunchedEffect(currentMode, cameraPermissionGranted) {
+        if (currentMode == ScannerMode.QR && !cameraPermissionGranted && !hasRequestedCameraPermission) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                cameraPermissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun processValidation(qrString: String) {
-        if (qrString.isBlank()) return
+        if (qrString.isBlank() || isValidating) return
         isValidating = true
         validationMethod = "QR"
         validationResult = null
@@ -93,37 +140,34 @@ fun ScannerScreen(
         scope.launch {
             val startNs = System.nanoTime()
             try {
-                // Stage 1: On-device Pre-Flight Structure & Signature Presence Check (<15ms)
                 val parsed = try { JSONObject(qrString.trim()) } catch (_: Exception) { null }
-                val hasFields = parsed != null &&
+                check1Json = parsed != null &&
                     parsed.optString("tId").isNotBlank() &&
                     parsed.has("ts") &&
                     parsed.optString("totp").isNotBlank()
-                check1Json = hasFields
 
-                val api = ApiClient.getService(context)
-                val res = api.validateQr(ValidateQrRequest(qrString.trim()))
+                val response = ApiClient.getService(context).validateQr(ValidateQrRequest(qrString.trim()))
                 gateLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
-                if (res.isSuccessful && res.body()?.success == true) {
+                if (response.isSuccessful && response.body()?.success == true) {
                     check2Ecdsa = true
                     check3Totp = true
                     check4Replay = true
-                    validationResult = Pair(true, res.body()?.message ?: "Vé hợp lệ!")
-                    verifiedData = res.body()?.data
+                    validationResult = true to (response.body()?.message ?: "Vé hợp lệ!")
+                    verifiedData = response.body()?.data
                 } else {
-                    val rawErr = res.errorBody()?.string()
-                    val parsedErr = try {
-                        if (!rawErr.isNullOrBlank()) com.google.gson.JsonParser.parseString(rawErr).asJsonObject.get("error")?.asString else null
+                    val rawError = response.errorBody()?.string()
+                    val parsedError = try {
+                        if (!rawError.isNullOrBlank()) JsonParser.parseString(rawError).asJsonObject.get("error")?.asString else null
                     } catch (_: Exception) { null }
-                    val errMsg = parsedErr ?: res.body()?.error ?: "Xác thực thất bại (${res.code()})"
+                    val errorMessage = parsedError ?: response.body()?.error ?: "Xác thực thất bại (${response.code()})"
                     when {
-                        res.code() == 409 || errMsg.contains("already been used", true) -> {
+                        response.code() == 409 || errorMessage.contains("already been used", true) -> {
                             check2Ecdsa = true
                             check3Totp = true
                             check4Replay = false
                         }
-                        errMsg.contains("Dynamic QR", true) || errMsg.contains("TOTP", true) -> {
+                        errorMessage.contains("Dynamic QR", true) || errorMessage.contains("TOTP", true) -> {
                             check2Ecdsa = null
                             check3Totp = false
                             check4Replay = true
@@ -134,616 +178,530 @@ fun ScannerScreen(
                             check4Replay = true
                         }
                     }
-                    validationResult = Pair(false, errMsg)
+                    validationResult = false to errorMessage
                 }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
+            } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
                 gateLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-                validationResult = Pair(false, "Lỗi kết nối: ${e.message}")
+                validationResult = false to "Lỗi kết nối: ${exception.message ?: "Không thể kết nối máy chủ"}"
             } finally {
                 isValidating = false
             }
         }
     }
 
-    // Real Camera QR Scanner Launcher (ZXing Barcode Scanner)
-    val qrScanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        if (result.contents != null) {
-            manualQrInput = result.contents
-            processValidation(result.contents)
+    val latestProcessValidation by rememberUpdatedState<(String) -> Unit>({ qr -> processValidation(qr) })
+
+    DisposableEffect(lifecycleOwner, currentMode, cameraPermissionGranted, barcodeView) {
+        val view = barcodeView
+        if (currentMode == ScannerMode.QR && cameraPermissionGranted && view != null) {
+            val callback = object : BarcodeCallback {
+                override fun barcodeResult(result: BarcodeResult) {
+                    val text = result.text ?: return
+                    if (scanLocked.compareAndSet(false, true)) latestProcessValidation(text)
+                }
+
+                override fun possibleResultPoints(resultPoints: MutableList<ResultPoint>?) = Unit
+            }
+            barcodeCallback = callback
+            view.setUseTextureView(true)
+            view.setDecoderFactory(DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE)))
+            view.decodeSingle(callback)
+
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> view.resume()
+                    Lifecycle.Event.ON_PAUSE -> view.pause()
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.resume()
+
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                view.stopDecoding()
+                view.pause()
+                barcodeCallback = null
+                scanLocked.set(false)
+            }
+        } else {
+            onDispose { }
         }
     }
 
-    fun launchRealCameraScanner() {
-        val options = ScanOptions().apply {
-            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            setPrompt("Đưa mã QR động trên điện thoại khách vào khung quét")
-            setBeepEnabled(true)
-            setOrientationLocked(false)
-            setTorchEnabled(isFlashOn)
+    DisposableEffect(activity, currentMode) {
+        if (activity != null && currentMode == ScannerMode.NFC) {
+            NfcReaderHelper.enableNfcReader(activity, scope) { success, message, data ->
+                isValidating = false
+                validationMethod = "NFC HCE"
+                validationResult = success to message
+                verifiedData = data
+            }
         }
-        qrScanLauncher.launch(options)
+        onDispose {
+            if (activity != null && currentMode == ScannerMode.NFC) NfcReaderHelper.disableNfcReader(activity)
+        }
     }
 
-    // Animated laser scan line for the camera viewfinder
-    val infiniteTransition = rememberInfiniteTransition(label = "scanner_laser")
-    val laserPosition by infiniteTransition.animateFloat(
-        initialValue = 0.05f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "laser_y"
-    )
+    fun clearValidation() {
+        validationResult = null
+        verifiedData = null
+        isValidating = false
+        validationMethod = "QR"
+        check1Json = null
+        check2Ecdsa = null
+        check3Totp = null
+        check4Replay = null
+        gateLatencyMs = 0L
+        scanLocked.set(false)
+        barcodeCallback?.let { barcodeView?.decodeSingle(it) }
+    }
 
-    val isSuccess = validationResult?.first == true
-    val isError = validationResult?.first == false
-    val frameColor = if (isSuccess) ScannerSuccess else ScannerFrame
+    val result = validationResult
+    val isSuccess = result?.first == true
+    val isError = result?.first == false
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ScannerBg)
-    ) {
-        // Atmospheric radial ambient glow matching preview
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(ScannerGlow.copy(alpha = 0.5f), Color.Transparent),
-                        radius = 900f
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF060A12))) {
+        if (currentMode == ScannerMode.QR && cameraPermissionGranted) {
+            AndroidView(
+                factory = { viewContext ->
+                    BarcodeView(viewContext).also { view ->
+                        view.setUseTextureView(true)
+                        barcodeView = view
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+                update = { view -> view.setTorch(isFlashOn) },
+                onRelease = { view ->
+                    if (barcodeView === view) barcodeView = null
+                }
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to Color(0xC9000000),
+                            0.24f to Color.Transparent,
+                            0.58f to Color.Transparent,
+                            1f to Color(0xEA050913)
+                        )
                     )
                 )
-        )
+            )
+        } else if (currentMode == ScannerMode.QR) {
+            CameraPermissionState(
+                denied = cameraPermissionDenied,
+                isPermanentlyDenied = hasRequestedCameraPermission && activity?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == false,
+                onBack = onBack,
+                onUseNfc = { currentMode = ScannerMode.NFC },
+                onRequestPermission = {
+                    if (hasRequestedCameraPermission && activity?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == false) {
+                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                    } else {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxSize().background(Color(0xFF080F1B)))
+        }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = 6.dp)
-        ) {
-            // Header: Back, Title, Flash toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(67.dp)
-                    .background(Color(0x61080F1B))
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        if (currentMode == ScannerMode.QR && cameraPermissionGranted) {
+            Column(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0x9E0A1220))
-                        .clickable { onBack() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Đóng máy quét",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircleIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        description = "Quay lại",
+                        onClick = onBack
                     )
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Quét vé",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Xác thực QR động",
-                        fontSize = 10.sp,
-                        color = Color(0xFFBDC9D9),
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isFlashOn) Color(0xFFFFF2B8) else Color(0x9E0A1220))
-                        .clickable {
-                            isFlashOn = !isFlashOn
-                            Toast.makeText(context, if (isFlashOn) "Đã bật đèn Flash" else "Đã tắt đèn Flash", Toast.LENGTH_SHORT).show()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = "Flash",
-                        tint = if (isFlashOn) Color(0xFF805F00) else Color.White,
-                        modifier = Modifier.size(22.dp)
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("SOÁT VÉ", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
+                        Text("Quét QR để xác thực vé", color = Color(0xFFC4CBD6), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    CircleIconButton(
+                        icon = Icons.Default.Bolt,
+                        description = if (isFlashOn) "Tắt đèn flash" else "Bật đèn flash",
+                        onClick = { isFlashOn = !isFlashOn },
+                        highlighted = isFlashOn
                     )
                 }
             }
 
-            // Main Viewport Area
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 20.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.align(Alignment.Center).offset(y = (-25).dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Đưa mã QR vào trong khung",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFE7EDF6)
+                    text = when {
+                        isValidating -> "ĐANG XÁC THỰC VÉ"
+                        isSuccess -> "VÉ ĐÃ ĐƯỢC XÁC THỰC"
+                        isError -> "KHÔNG THỂ XÁC THỰC VÉ"
+                        else -> "ĐƯA MÃ QR VÀO KHUNG"
+                    },
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp
                 )
-                Text(
-                    text = "Mã sẽ được nhận diện tự động",
-                    fontSize = 10.sp,
-                    color = Color(0xFF9DAABC),
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-
-                Spacer(modifier = Modifier.height(28.dp))
-
-                // Viewfinder Frame (278x278 dp) — Chạm để mở Camera Quét QR Thật
-                Box(
-                    modifier = Modifier
-                        .size(278.dp)
-                        .clickable { launchRealCameraScanner() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    // Top-Left bracket
-                    Box(
-                        modifier = Modifier
-                            .size(66.dp)
-                            .align(Alignment.TopStart)
-                            .border(
-                                width = 4.dp,
-                                color = frameColor,
-                                shape = RoundedCornerShape(topStart = 22.dp)
-                            )
-                    )
-                    // Top-Right bracket
-                    Box(
-                        modifier = Modifier
-                            .size(66.dp)
-                            .align(Alignment.TopEnd)
-                            .border(
-                                width = 4.dp,
-                                color = frameColor,
-                                shape = RoundedCornerShape(topEnd = 22.dp)
-                            )
-                    )
-                    // Bottom-Left bracket
-                    Box(
-                        modifier = Modifier
-                            .size(66.dp)
-                            .align(Alignment.BottomStart)
-                            .border(
-                                width = 4.dp,
-                                color = frameColor,
-                                shape = RoundedCornerShape(bottomStart = 22.dp)
-                            )
-                    )
-                    // Bottom-Right bracket
-                    Box(
-                        modifier = Modifier
-                            .size(66.dp)
-                            .align(Alignment.BottomEnd)
-                            .border(
-                                width = 4.dp,
-                                color = frameColor,
-                                shape = RoundedCornerShape(bottomEnd = 22.dp)
-                            )
-                    )
-
-                    // Laser scan line
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .fillMaxHeight(laserPosition)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .align(Alignment.BottomCenter)
-                                .background(frameColor)
-                                .shadow(elevation = 12.dp, spotColor = frameColor, ambientColor = frameColor)
-                        )
+                Spacer(Modifier.height(20.dp))
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(278.dp)) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val corner = 48.dp.toPx()
+                        val inset = 3.dp.toPx()
+                        val stroke = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                        val color = when {
+                            isSuccess -> ScannerSuccess
+                            isError -> Color(0xFFFF7185)
+                            else -> Color.White
+                        }
+                        val left = inset
+                        val top = inset
+                        val right = size.width - inset
+                        val bottom = size.height - inset
+                        drawLine(color, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Offset(left + corner, top), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(color, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Offset(left, top + corner), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(color, androidx.compose.ui.geometry.Offset(right, top), androidx.compose.ui.geometry.Offset(right - corner, top), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(color, androidx.compose.ui.geometry.Offset(right, top), androidx.compose.ui.geometry.Offset(right, top + corner), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(color, androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(left + corner, bottom), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(color, androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(left, bottom - corner), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(color, androidx.compose.ui.geometry.Offset(right, bottom), androidx.compose.ui.geometry.Offset(right - corner, bottom), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                        drawLine(color, androidx.compose.ui.geometry.Offset(right, bottom), androidx.compose.ui.geometry.Offset(right, bottom - corner), strokeWidth = stroke.width, cap = StrokeCap.Round)
                     }
-
-                    // QR Dot Matrix Placeholder
-                    Icon(
-                        imageVector = Icons.Default.QrCode2,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.22f),
-                        modifier = Modifier.size(138.dp)
-                    )
+                    if (isValidating) {
+                        Surface(shape = CircleShape, color = Color(0xD90B1220)) {
+                            Text("Đang kiểm tra…", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
+                        }
+                    }
                 }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = if (isValidating) "Đang kiểm tra chữ ký và mã TOTP" else "Giữ mã QR của khách trong khung hình",
+                    color = Color(0xFFD4DBE6), fontSize = 12.sp, textAlign = TextAlign.Center
+                )
+            }
 
-                Spacer(modifier = Modifier.height(20.dp))
+            ScannerBottomPanel(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                currentMode = currentMode,
+                isFlashOn = isFlashOn,
+                isValidating = isValidating,
+                validationResult = result,
+                verifiedData = verifiedData,
+                validationMethod = validationMethod,
+                showManualInput = showManualInput,
+                manualQrInput = manualQrInput,
+                checkStates = listOf(check1Json, check2Ecdsa, check3Totp, check4Replay),
+                gateLatencyMs = gateLatencyMs,
+                onSelectMode = { currentMode = it },
+                onToggleManual = { showManualInput = !showManualInput },
+                onManualInputChange = { manualQrInput = it },
+                onSubmitManual = {
+                    scanLocked.set(true)
+                    barcodeView?.stopDecoding()
+                    processValidation(manualQrInput)
+                },
+                onScanAgain = ::clearValidation
+            )
+        } else {
+            NfcScannerView(
+                modifier = Modifier.fillMaxSize(),
+                currentMode = currentMode,
+                onSelectMode = { currentMode = it },
+                onBack = onBack,
+                validationResult = result,
+                verifiedData = verifiedData,
+                validationMethod = validationMethod,
+                isValidating = isValidating
+            )
+        }
+    }
+}
 
-                // Real Camera Scan CTA + Manual Input Toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+private enum class ScannerMode { QR, NFC }
+
+@Composable
+private fun CircleIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    highlighted: Boolean = false
+) {
+    Box(
+        modifier = Modifier.size(48.dp).clip(CircleShape)
+            .background(if (highlighted) Color(0xFFFFE9A8) else Color(0x7508111F))
+            .border(1.dp, Color(0x70FFFFFF), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = description, tint = if (highlighted) Color(0xFF765400) else Color.White, modifier = Modifier.size(21.dp))
+    }
+}
+
+@Composable
+private fun CameraPermissionState(
+    denied: Boolean,
+    isPermanentlyDenied: Boolean,
+    onBack: () -> Unit,
+    onUseNfc: () -> Unit,
+    onRequestPermission: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().background(Color(0xFF080F1B)).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            CircleIconButton(icon = Icons.AutoMirrored.Filled.ArrowBack, description = "Quay lại", onClick = onBack)
+            Text("SOÁT VÉ", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Spacer(Modifier.size(48.dp))
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Icon(Icons.Default.CameraAlt, contentDescription = null, tint = Color(0xFF8FB4FF), modifier = Modifier.size(50.dp))
+        Spacer(Modifier.height(20.dp))
+        Text("Cần quyền truy cập camera", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (denied) "Cho phép camera để mở máy quét QR trực tiếp trên màn hình này."
+            else "Camera sẽ dùng để nhận diện và xác thực mã QR của vé.",
+            color = Color(0xFFB6C2D2), fontSize = 13.sp, lineHeight = 20.sp, textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(22.dp))
+        Button(onClick = onRequestPermission, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)) {
+            Icon(if (isPermanentlyDenied) Icons.Default.Settings else Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (isPermanentlyDenied) "Mở cài đặt" else "Cho phép camera", fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onUseNfc, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF17233A))) {
+            Icon(Icons.Default.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Dùng chế độ NFC", fontWeight = FontWeight.Bold)
+        }
+        }
+    }
+}
+
+@Composable
+private fun ScannerBottomPanel(
+    modifier: Modifier,
+    currentMode: ScannerMode,
+    isFlashOn: Boolean,
+    isValidating: Boolean,
+    validationResult: Pair<Boolean, String>?,
+    verifiedData: ValidationResultData?,
+    validationMethod: String,
+    showManualInput: Boolean,
+    manualQrInput: String,
+    checkStates: List<Boolean?>,
+    gateLatencyMs: Long,
+    onSelectMode: (ScannerMode) -> Unit,
+    onToggleManual: () -> Unit,
+    onManualInputChange: (String) -> Unit,
+    onSubmitManual: () -> Unit,
+    onScanAgain: () -> Unit
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (validationResult != null) {
+            ValidationResultCard(validationResult, verifiedData, validationMethod)
+            if (checkStates.any { it != null }) GateChecks(checkStates, gateLatencyMs)
+            if (validationMethod == "QR") {
+                Button(
+                    onClick = onScanAgain,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = PrimaryNavy)
                 ) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Quét vé tiếp theo", fontWeight = FontWeight.Bold)
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(if (isValidating) Color(0xFFFFD166) else Color(0xFF56E1A4)))
+                Spacer(Modifier.width(8.dp))
+                Text(if (isValidating) "Đang xác thực vé…" else "Camera đang quét QR", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (isFlashOn) {
+                    Spacer(Modifier.width(10.dp))
+                    Icon(Icons.Default.Bolt, contentDescription = "Đèn flash đang bật", tint = Color(0xFFFFE9A8), modifier = Modifier.size(15.dp))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Không quét được?",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 12.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggleManual).padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+                Text("Dán mã QR", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggleManual).padding(horizontal = 8.dp, vertical = 8.dp))
+            }
+            AnimatedVisibility(showManualInput) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = manualQrInput,
+                        onValueChange = onManualInputChange,
+                        placeholder = { Text("Dán nội dung mã QR", color = Color(0xFF9AA8BB), fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color(0xE6101826),
+                            unfocusedContainerColor = Color(0xE6101826),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color(0xFF9BBEFF),
+                            unfocusedBorderColor = Color(0x668EA0B8),
+                            cursorColor = Color.White
+                        )
+                    )
                     Button(
-                        onClick = { launchRealCameraScanner() },
-                        enabled = !isValidating,
-                        modifier = Modifier.weight(1.4f).height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        onClick = onSubmitManual,
+                        enabled = manualQrInput.isNotBlank() && !isValidating,
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
                     ) {
-                        Icon(Icons.Default.QrCodeScanner, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Mở Camera Quét QR", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    OutlinedButton(
-                        onClick = { showManualInput = !showManualInput },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155))
-                    ) {
-                        Text("Dán mã QR", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFCBD5E1))
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Xác thực mã đã dán", fontWeight = FontWeight.Bold)
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Validation Status Indicators
-                if (!isSuccess && !isError) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF6B8CFF))
-                                .shadow(6.dp, CircleShape, ambientColor = Color(0xFF6B8CFF), spotColor = Color(0xFF6B8CFF))
-                        )
-                        Text(
-                            text = if (isValidating) "Đang kiểm tra vé..." else "Sẵn sàng quét vé khách bằng Camera hoặc NFC",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFCBD5E1)
-                        )
-                    }
-                }
-
-                // Success Result Banner
-                if (isSuccess) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xE0146F5B))
-                            .border(1.dp, Color(0x6B6EE8C8), RoundedCornerShape(18.dp))
-                            .padding(14.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(ScannerSuccess),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = Color(0xFF0B4A3E),
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Vé hợp lệ ($validationMethod)",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = "${verifiedData?.eventTitle ?: "SecureFest"} · ${verifiedData?.ownerName ?: "Khách hàng"}",
-                                    fontSize = 10.sp,
-                                    color = Color(0xFFC9F8EB),
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Error / Replay Attack Result Banner
-                if (isError) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xE08B1E2E))
-                            .border(1.dp, Color(0x6BFF8A9B), RoundedCornerShape(18.dp))
-                            .padding(14.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFFF6B81)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Từ chối vé ($validationMethod)",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = validationResult?.second ?: "Vé không hợp lệ hoặc đã qua sử dụng!",
-                                    fontSize = 10.sp,
-                                    color = Color(0xFFFFD5DC),
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Manual QR Input Form for testing / emulation
-                AnimatedVisibility(visible = showManualInput) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = manualQrInput,
-                            onValueChange = { manualQrInput = it },
-                            placeholder = { Text("Dán chuỗi JSON mã QR vé...", fontSize = 11.sp, color = Color.Gray) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Color(0xFF131D2E),
-                                unfocusedContainerColor = Color(0xFF131D2E),
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            )
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = { processValidation(manualQrInput) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
-                                enabled = manualQrInput.isNotBlank() && !isValidating
-                            ) {
-                                Text("Kiểm tra mã QR", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                // 4-Point Cryptographic Gate Verification Checklist
-                if (validationResult != null || isValidating) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xCC0F172A))
-                            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("4-Point Gate Verification", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                            if (gateLatencyMs > 0L) {
-                                Text("${gateLatencyMs}ms", fontSize = 10.sp, color = TerminalTextCyan, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        listOf(
-                            "1. Cấu trúc JSON & Đồng bộ giờ" to check1Json,
-                            "2. Chữ ký Server ECDSA P-256" to check2Ecdsa,
-                            "3. Mã TOTP 30s xoay vòng" to check3Totp,
-                            "4. Chống phát lại (Anti-Replay)" to check4Replay
-                        ).forEach { (label, state) ->
-                            val dotColor = when (state) {
-                                true -> TerminalTextEmerald
-                                false -> Color(0xFFF87171)
-                                null -> Color(0xFF64748B)
-                            }
-                            val statusText = when (state) {
-                                true -> "PASS"
-                                false -> "BLOCKED"
-                                null -> "..."
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(label, fontSize = 10.sp, color = Color(0xFFCBD5E1))
-                                Text(statusText, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = dotColor)
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // Mode Switcher Pill at bottom: [ QR Camera | NFC ]
-                Box(
-                    modifier = Modifier
-                        .width(248.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(Color(0xB3080F1B))
-                        .border(1.dp, DarkFrostedBorderBrush, RoundedCornerShape(24.dp))
-                        .padding(5.dp)
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        val isQr = currentMode == "qr"
-                        val qrBg by animateColorAsState(
-                            targetValue = if (isQr) Color.White else Color.Transparent,
-                            animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
-                            label = "scanner_qr_pill"
-                        )
-                        val nfcBg by animateColorAsState(
-                            targetValue = if (!isQr) Color.White else Color.Transparent,
-                            animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
-                            label = "scanner_nfc_pill"
-                        )
-
-                        // QR Camera Pill
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(19.dp))
-                                .background(qrBg)
-                                .clickable { currentMode = "qr" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "QR Camera",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (isQr) PrimaryNavy else Color(0xFFAEBACC)
-                            )
-                        }
-
-                        // NFC Pill
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(19.dp))
-                                .background(nfcBg)
-                                .clickable { currentMode = "nfc" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "NFC",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (!isQr) PrimaryNavy else Color(0xFFAEBACC)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
             }
         }
+        ModeSelector(currentMode, onSelectMode)
+    }
+}
 
-        // ================= FULLSCREEN NFC CHALLENGE-RESPONSE OVERLAY =================
-        if (currentMode == "nfc") {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 67.dp)
-                    .background(Color(0xEB080F1B)),
-                contentAlignment = Alignment.Center
-            ) {
-                // Close NFC overlay button
-                FrostedIconButton(
-                    icon = Icons.Default.Close,
-                    contentDescription = "Đóng chế độ NFC",
-                    onClick = { currentMode = "qr" },
-                    tint = Color.White,
-                    darkMode = true,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(18.dp)
+@Composable
+private fun ValidationResultCard(
+    result: Pair<Boolean, String>,
+    data: ValidationResultData?,
+    method: String
+) {
+    val success = result.first
+    val accent = if (success) Color(0xFF66E3B0) else Color(0xFFFF8798)
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(if (success) Color(0xE0104A3E) else Color(0xE0571D2A))
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp)).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(Modifier.size(38.dp).clip(CircleShape).background(accent), contentAlignment = Alignment.Center) {
+            Icon(if (success) Icons.Default.Check else Icons.Default.Close, contentDescription = null, tint = Color(0xFF102029), modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(if (success) "Vé hợp lệ · $method" else "Từ chối vé · $method", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                if (success) listOfNotNull(data?.eventTitle, data?.ownerName).joinToString(" · ").ifBlank { result.second } else result.second,
+                color = Color(0xFFE4EAF2), fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 3.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun GateChecks(checkStates: List<Boolean?>, gateLatencyMs: Long) {
+    val labels = listOf(
+        "Cấu trúc JSON & đồng bộ giờ",
+        "Chữ ký Server ECDSA P-256",
+        "Mã TOTP xoay vòng",
+        "Chống phát lại (Anti-Replay)"
+    )
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xD90A111D))
+            .border(1.dp, Color(0x553E5068), RoundedCornerShape(14.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("KIỂM TRA BẢO MẬT", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
+            if (gateLatencyMs > 0) Text("${gateLatencyMs} ms", color = TerminalTextCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        labels.forEachIndexed { index, label ->
+            val state = checkStates.getOrNull(index)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(label, color = Color(0xFFD3DCE8), fontSize = 10.sp)
+                Text(
+                    when (state) { true -> "ĐẠT"; false -> "CHẶN"; null -> "—" },
+                    color = when (state) { true -> TerminalTextEmerald; false -> Color(0xFFF87171); null -> Color(0xFF9AA8BB) },
+                    fontSize = 9.sp, fontWeight = FontWeight.ExtraBold
                 )
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 32.dp)
-                ) {
-                    // Pulsing NFC Radar container
-                    Box(
-                        modifier = Modifier
-                            .size(96.dp)
-                            .clip(RoundedCornerShape(32.dp))
-                            .background(Color(0xFF273F9A))
-                            .border(18.dp, Color(0x1F4B69D3), RoundedCornerShape(32.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Nfc,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(44.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(36.dp))
-
-                    Text(
-                        text = "Sẵn sàng quét NFC",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "Đưa thiết bị của khách đến gần điện thoại để bắt đầu xác thực challenge-response.",
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = Color(0xFFB9C5D5),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(32.dp))
-
-                    Button(
-                        onClick = { currentMode = "qr" },
-                        modifier = Modifier
-                            .height(48.dp)
-                            .padding(horizontal = 24.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White)
-                    ) {
-                        Text(
-                            text = "Quay lại camera",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = PrimaryNavy
-                        )
-                    }
-                }
             }
         }
+    }
+}
+
+@Composable
+private fun ModeSelector(currentMode: ScannerMode, onSelectMode: (ScannerMode) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xA80A111D))
+            .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(16.dp)).padding(4.dp)
+    ) {
+        listOf(ScannerMode.QR, ScannerMode.NFC).forEach { mode ->
+            val selected = currentMode == mode
+            Row(
+                modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) Color.White else Color.Transparent)
+                    .clickable { onSelectMode(mode) },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    if (mode == ScannerMode.QR) Icons.Default.QrCodeScanner else Icons.Default.Nfc,
+                    contentDescription = null,
+                    tint = if (selected) PrimaryNavy else Color(0xFFD3DCE8),
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(if (mode == ScannerMode.QR) "Quét QR" else "NFC", color = if (selected) PrimaryNavy else Color(0xFFD3DCE8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NfcScannerView(
+    modifier: Modifier,
+    currentMode: ScannerMode,
+    onSelectMode: (ScannerMode) -> Unit,
+    onBack: () -> Unit,
+    validationResult: Pair<Boolean, String>?,
+    verifiedData: ValidationResultData?,
+    validationMethod: String,
+    isValidating: Boolean
+) {
+    Column(
+        modifier = modifier.background(Color(0xFF080F1B)).windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            CircleIconButton(icon = Icons.AutoMirrored.Filled.ArrowBack, description = "Quay lại", onClick = onBack)
+            Text("SOÁT VÉ", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Spacer(Modifier.size(48.dp))
+        }
+        Spacer(Modifier.weight(1f))
+        Box(Modifier.size(104.dp).clip(RoundedCornerShape(32.dp)).background(Color(0xFF273F9A)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Nfc, contentDescription = null, tint = Color.White, modifier = Modifier.size(48.dp))
+        }
+        Spacer(Modifier.height(26.dp))
+        Text(if (validationResult == null) "Sẵn sàng quét NFC" else if (validationResult.first) "Vé đã được xác thực" else "Không thể xác thực vé", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(9.dp))
+        Text(
+            validationResult?.second ?: if (isValidating) "Đang trao đổi challenge-response…" else "Đưa điện thoại của khách đến gần thiết bị để xác thực bằng NFC HCE.",
+            color = Color(0xFFB9C5D5), fontSize = 13.sp, lineHeight = 20.sp, textAlign = TextAlign.Center
+        )
+        if (validationResult?.first == true) {
+            Text("${verifiedData?.eventTitle.orEmpty()} · ${verifiedData?.ownerName.orEmpty()} · $validationMethod", color = Color(0xFF9BE8CB), fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp))
+        }
+        Spacer(Modifier.weight(1f))
+        ModeSelector(currentMode, onSelectMode)
     }
 }

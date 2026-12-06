@@ -65,12 +65,6 @@ interface TicketApiService {
     @GET("api/tickets/{id}/provenance")
     suspend fun getTicketProvenance(@Path("id") ticketId: String): Response<ApiResponse<TicketProvenanceData>>
 
-    @POST("api/tickets/{id}/refund")
-    suspend fun refundTicket(
-        @Path("id") ticketId: String,
-        @Body request: RefundTicketRequest
-    ): Response<ApiResponse<Any>>
-
     // --- Payment & VietQR ---
     @POST("api/payment/create-vietqr")
     suspend fun createPaymentOrder(@Body request: CreateOrderRequest): Response<ApiResponse<CreateOrderData>>
@@ -86,9 +80,6 @@ interface TicketApiService {
 
     @POST("api/payment/simulate-signed-webhook")
     suspend fun simulateSignedWebhook(@Body request: SignedWebhookSimRequest): Response<ApiResponse<SignedWebhookSimData>>
-
-    @POST("api/payment/cancel-order")
-    suspend fun cancelOrder(@Body request: CancelOrderRequest): Response<ApiResponse<Any>>
 
     // --- Staff Validation ---
     @POST("api/validate/validate-qr")

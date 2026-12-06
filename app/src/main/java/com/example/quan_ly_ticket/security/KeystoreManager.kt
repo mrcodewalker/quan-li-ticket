@@ -238,19 +238,6 @@ object KeystoreManager {
     }
 
     /**
-     * Ký số xác nhận giao dịch Hoàn trả / Hủy vé (Hardware-Signed Refund)
-     * Chuỗi chuẩn hóa: REFUND:<ticketId>:<nonce>:<timestamp>
-     */
-    fun signRefundPayload(
-        ticketId: String,
-        nonce: String,
-        timestamp: Long
-    ): String {
-        val canonical = "REFUND:${ticketId.trim()}:$nonce:$timestamp"
-        return signChallenge(canonical.toByteArray(Charsets.UTF_8))
-    }
-
-    /**
      * Kiểm tra khóa có thực sự nằm trong phần cứng bảo mật (TEE / StrongBox) hay không
      */
     fun getHardwareSecurityLevel(): String {

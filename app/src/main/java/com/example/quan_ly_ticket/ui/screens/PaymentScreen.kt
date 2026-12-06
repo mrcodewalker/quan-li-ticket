@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
 import com.example.quan_ly_ticket.data.local.EncryptedTicketVault
-import com.example.quan_ly_ticket.data.model.CancelOrderRequest
 import com.example.quan_ly_ticket.data.model.CreateOrderData
 import com.example.quan_ly_ticket.data.model.Ticket
 import com.example.quan_ly_ticket.security.CryptoHelper
@@ -537,18 +536,6 @@ fun PaymentScreen(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-
-            TextButton(
-                onClick = {
-                    scope.launch {
-                        try { ApiClient.getService(context).cancelOrder(CancelOrderRequest(order.orderId)) } catch (_: Exception) {}
-                        onCancel()
-                    }
-                },
-                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-            ) {
-                Text("Hủy giao dịch", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
-            }
 
             Spacer(modifier = Modifier.height(16.dp))
         }

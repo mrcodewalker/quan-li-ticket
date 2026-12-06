@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.model.Ticket
+import com.example.quan_ly_ticket.data.model.TicketAvailability
 import com.example.quan_ly_ticket.ui.screens.formatEventTime
 import com.example.quan_ly_ticket.ui.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -290,9 +291,10 @@ fun TicketCardSkeleton(modifier: Modifier = Modifier) {
 @Composable
 fun TicketStubCard(
     ticket: Ticket,
-    isPast: Boolean = false,
+    availability: TicketAvailability,
     onClick: () -> Unit
 ) {
+    val isPast = availability != TicketAvailability.VALID
     val style = remember(ticket.eventTitle) { posterStyleForEvent(ticket.eventTitle) }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -367,7 +369,7 @@ fun TicketStubCard(
                                 )
                             }
                             Text(
-                                text = if (isPast) "Đã dùng" else "Hợp lệ",
+                                text = availability.label,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isPast) TextMuted else SuccessFg

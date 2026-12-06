@@ -3,12 +3,11 @@ package com.example.quan_ly_ticket.ui.screens
 import android.content.Context
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
-import android.widget.Toast
 import androidx.compose.animation.*
-import androidx.compose.animation.core.*
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,10 +35,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
-import com.example.quan_ly_ticket.data.local.EncryptedTicketVault
 import com.example.quan_ly_ticket.data.local.SecurePreferences
-import com.example.quan_ly_ticket.data.model.RefundTicketRequest
 import com.example.quan_ly_ticket.data.model.Ticket
+import com.example.quan_ly_ticket.data.model.TicketAvailability
+import com.example.quan_ly_ticket.data.model.availabilityAt
 import com.example.quan_ly_ticket.data.model.TicketProvenanceData
 import com.example.quan_ly_ticket.data.model.TransferTicketRequest
 import com.example.quan_ly_ticket.data.model.RecipientVerifyData
@@ -48,12 +47,12 @@ import com.example.quan_ly_ticket.security.CryptoHelper
 import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.service.SecureTicketHceService
 import com.example.quan_ly_ticket.ui.components.AlertType
-import com.example.quan_ly_ticket.ui.components.CryptoTerminalBox
 import com.example.quan_ly_ticket.ui.components.EventCoverImage
 import com.example.quan_ly_ticket.ui.components.FrostedIconButton
 import com.example.quan_ly_ticket.ui.components.GlassCard
 import com.example.quan_ly_ticket.ui.components.SemanticAlertBanner
 import com.example.quan_ly_ticket.ui.theme.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -69,52 +68,73 @@ fun TicketDetailScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val securePrefs = remember { SecurePreferences(context) }
-    val ticketVault = remember { EncryptedTicketVault(context) }
 
-    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var remainingSeconds by remember { mutableIntStateOf(30) }
-    var currentTotpToken by remember { mutableStateOf("648291") }
+    var currentTicket by remember(ticket) { mutableStateOf<Ticket?>(ticket) }
+    var statusConfirmed by remember(ticket.id) { mutableStateOf(false) }
+    val nowMillis by produceState(System.currentTimeMillis()) {
+        while (isActive) {
+            value = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val availability = remember(currentTicket, nowMillis) {
+        currentTicket?.availabilityAt(nowMillis) ?: TicketAvailability.UNAVAILABLE
+    }
+    val isTicketValid = availability == TicketAvailability.VALID
+    val detailTicket = currentTicket ?: ticket
+    val qrSeed = currentTicket?.qrSecretSeed?.takeIf { it.isNotBlank() }
+    val qrSignature = currentTicket?.serverSignature?.takeIf { it.isNotBlank() }
+    val qrCredentials = if (statusConfirmed && isTicketValid && ticket.id.isNotBlank() && qrSeed != null && qrSignature != null) {
+        qrSeed to qrSignature
+    } else {
+        null
+    }
+    var qrBitmap by remember(ticket.id, qrCredentials) { mutableStateOf<Bitmap?>(null) }
     var isNfcActive by remember { mutableStateOf(true) }
-    var showTransferModal by remember { mutableStateOf(false) }
+    var showTransferModal by remember(isTicketValid) { mutableStateOf(false) }
     var isQrShielded by remember { mutableStateOf(false) }
-    var shieldReason by remember { mutableStateOf("Đã khóa hiển thị QR để chống chụp lén / pass vé") }
+    var shieldReason by remember { mutableStateOf("Xác thực để mở lại mã QR.") }
     var provenance by remember { mutableStateOf<TicketProvenanceData?>(null) }
     var showProvenanceDetails by remember { mutableStateOf(false) }
     var offlineVerified by remember { mutableStateOf<Boolean?>(null) }
-    var offlineVerifyMs by remember { mutableLongStateOf(0L) }
-    var showRefundConfirm by remember { mutableStateOf(false) }
-    var isRefunding by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(ticket.id, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val api = ApiClient.getService(context)
+            while (isActive) {
+                try {
+                    val response = api.getMyTickets()
+                    val tickets = response.body()?.takeIf { response.isSuccessful && it.success }?.data
+                    if (tickets != null) currentTicket = tickets.find { it.id == ticket.id }
+                    statusConfirmed = tickets != null
+                } catch (exception: Exception) {
+                    if (exception is CancellationException) throw exception
+                    statusConfirmed = false
+                }
+                delay(5000L)
+            }
+        }
+    }
 
     // Tải chuỗi nguồn gốc (Provenance) & xác minh chữ ký ECDSA P-256 offline ngay trên thiết bị
     LaunchedEffect(ticket.id) {
         val pubKey = securePrefs.getServerPublicKey() ?: CryptoHelper.DEFAULT_SERVER_PUBLIC_KEY_BASE64
         if (ticket.issuedTimestamp != null && !ticket.currentOwnerId.isNullOrBlank() && ticket.serverSignature.isNotBlank()) {
-            val (ok, elapsed) = withContext(Dispatchers.Default) {
-                val t0 = System.nanoTime()
+            offlineVerified = withContext(Dispatchers.Default) {
                 val canonical = CryptoHelper.buildTicketCanonicalString(ticket, ticket.currentOwnerId)
-                val valid = CryptoHelper.verifyServerSignature(canonical, ticket.serverSignature, pubKey)
-                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                valid to ms
+                CryptoHelper.verifyServerSignature(canonical, ticket.serverSignature, pubKey)
             }
-            offlineVerified = ok
-            offlineVerifyMs = elapsed
         }
         try {
             val provRes = ApiClient.getService(context).getTicketProvenance(ticket.id)
             if (provRes.isSuccessful && provRes.body()?.success == true && provRes.body()?.data != null) {
                 val prov = provRes.body()!!.data!!
                 provenance = prov
-                val (ok, elapsed) = withContext(Dispatchers.Default) {
-                    val t0 = System.nanoTime()
-                    val valid = CryptoHelper.verifyServerSignature(prov.canonicalString, prov.serverSignature, pubKey)
-                    val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                    valid to ms
+                offlineVerified = withContext(Dispatchers.Default) {
+                    CryptoHelper.verifyServerSignature(prov.canonicalString, prov.serverSignature, pubKey)
                 }
-                offlineVerified = ok
-                offlineVerifyMs = elapsed
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -127,15 +147,17 @@ fun TicketDetailScreen(
         val hasMirrorDisplay = (displayManager?.displays?.size ?: 1) > 1
         if (hasMirrorDisplay) {
             isQrShielded = true
-            shieldReason = "Phát hiện đang chia sẻ / phản chiếu màn hình phụ! Mã QR đã bị khóa."
+            shieldReason = "Mã QR đã khóa khi chia sẻ màn hình."
             SecureTicketHceService.activeTicketId = null
+            isNfcActive = false
         }
 
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 // Khi kéo thanh trạng thái quay màn hình hoặc chuyển tab -> khóa mã QR ngay lập tức
+                statusConfirmed = false
                 isQrShielded = true
-                shieldReason = "Ứng dụng vừa mất tiêu điểm (nghi vấn chụp/quay màn hình). Chạm xác thực để mở lại."
+                shieldReason = "Xác thực để mở lại mã QR."
                 SecureTicketHceService.activeTicketId = null
                 isNfcActive = false
             }
@@ -147,29 +169,23 @@ fun TicketDetailScreen(
     }
 
     // Kích hoạt vé cho NFC HCE
-    DisposableEffect(ticket.id) {
-        SecureTicketHceService.activeTicketId = ticket.id
-        isNfcActive = true
+    DisposableEffect(ticket.id, isTicketValid, isNfcActive) {
+        SecureTicketHceService.activeTicketId = ticket.id.takeIf { isTicketValid && isNfcActive }
         onDispose {
             SecureTicketHceService.activeTicketId = null
-            isNfcActive = false
         }
     }
 
     // Dynamic QR & TOTP countdown loop (only regenerate QR bitmap when payload changes every 30s)
-    LaunchedEffect(ticket.id, ticket.qrSecretSeed) {
-        val seed = ticket.qrSecretSeed ?: "secure-seed-${ticket.id.ifEmpty { "demo" }}"
-        val tId = if (ticket.id.isNotEmpty()) ticket.id else "TKT-PREMIUM-001"
-        val sig = ticket.serverSignature.ifEmpty { "MEYCIQC3vXf09N4..." }
+    LaunchedEffect(ticket.id, qrCredentials) {
+        val (seed, signature) = qrCredentials ?: return@LaunchedEffect
         var lastQrPayload: String? = null
 
         while (isActive) {
-            val (token, remaining) = CryptoHelper.generateLocalRotatingCode(tId, seed)
-            currentTotpToken = token
-            remainingSeconds = remaining
+            val token = CryptoHelper.generateLocalRotatingCode(ticket.id, seed).first
 
             val timeSlice = System.currentTimeMillis() / 30000L
-            val qrPayload = """{"tId":"$tId","ts":$timeSlice,"totp":"$token","sig":"$sig"}"""
+            val qrPayload = """{"tId":"${ticket.id}","ts":$timeSlice,"totp":"$token","sig":"$signature"}"""
 
             if (qrPayload != lastQrPayload) {
                 lastQrPayload = qrPayload
@@ -207,27 +223,23 @@ fun TicketDetailScreen(
                         onClick = onBack
                     )
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "Vé Điện Tử Ký Số",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = TextDark
-                        )
-                        Text(
-                            text = "Chống chụp màn hình",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = SuccessFg
-                        )
-                    }
-
-                    FrostedIconButton(
-                        icon = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Chuyển nhượng vé",
-                        onClick = { showTransferModal = true },
-                        tint = PrimaryBlue
+                    Text(
+                        text = "Chi tiết vé",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextDark
                     )
+
+                    if (isTicketValid) {
+                        FrostedIconButton(
+                            icon = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Chuyển nhượng vé",
+                            onClick = { showTransferModal = true },
+                            tint = PrimaryBlue
+                        )
+                    } else {
+                        Spacer(Modifier.size(44.dp))
+                    }
                 }
             }
         ) { padding ->
@@ -252,7 +264,7 @@ fun TicketDetailScreen(
                         )
                 ) {
                     // Top Card Section (Real event cover photo + subtle readability scrim)
-                    val ticketStyle = remember(ticket.eventTitle) { posterStyleForEvent(ticket.eventTitle) }
+                    val ticketStyle = remember(detailTicket.eventTitle) { posterStyleForEvent(detailTicket.eventTitle) }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -279,7 +291,7 @@ fun TicketDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = (ticket.eventTitle ?: "SECUREFEST VIETNAM 2026").uppercase(),
+                                    text = (detailTicket.eventTitle ?: "Sự kiện").uppercase(),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFD7E0FF),
@@ -288,390 +300,313 @@ fun TicketDetailScreen(
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = Color(0xFF10B981).copy(alpha = 0.25f)
+                                    color = (if (isTicketValid) Color(0xFF10B981) else Color.White).copy(alpha = 0.25f)
                                 ) {
                                     Text(
-                                        text = "VÉ HỢP LỆ",
+                                        text = availability.label,
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = Color(0xFF6EE7B7),
+                                        color = if (isTicketValid) Color(0xFF6EE7B7) else Color.White,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = if (ticket.ticketCode.isNotBlank()) "Vé ${ticket.ticketCode}" else "Premium Access",
+                                text = if (detailTicket.ticketCode.isNotBlank()) "Vé ${detailTicket.ticketCode}" else "Vé sự kiện",
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White
                             )
-                            Spacer(modifier = Modifier.height(17.dp))
-                            val formattedTime = remember(ticket.eventStartTime) {
-                                formatEventTime(ticket.eventStartTime) ?: "14.11.2026 · 18:30"
+                            val formattedTime = remember(detailTicket.eventStartTime) {
+                                formatEventTime(detailTicket.eventStartTime)
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                            val ticketInfo = listOfNotNull(
+                                formattedTime,
+                                detailTicket.eventLocation?.takeIf { it.isNotBlank() }
+                            )
+                            if (ticketInfo.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(17.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    ticketInfo.forEach { info ->
+                                        Text(
+                                            text = info,
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFD7E0FF),
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                            val zone = provenance?.seatZone ?: detailTicket.seatZone
+                            val seat = provenance?.seatNumber ?: detailTicket.seatNumber
+                            val seatInfo = listOfNotNull(
+                                zone?.takeIf { it.isNotBlank() }?.let { "Khu $it" },
+                                seat?.takeIf { it.isNotBlank() }?.let { "Ghế $it" }
+                            ).joinToString(" · ")
+                            if (seatInfo.isNotEmpty()) {
                                 Text(
-                                    text = formattedTime,
+                                    text = seatInfo,
+                                    modifier = Modifier.padding(top = 6.dp),
                                     fontSize = 11.sp,
                                     color = Color(0xFFD7E0FF),
                                     fontWeight = FontWeight.Medium
                                 )
-                                Text(
-                                    text = ticket.eventLocation ?: "SECC · Hall A",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFFD7E0FF),
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1
-                                )
                             }
                         }
                     }
 
-                    // Bottom Perforated QR Section with Cutout Semicircles
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomStart = 25.dp, bottomEnd = 25.dp))
-                            .background(Color.White)
-                            .padding(vertical = 16.dp, horizontal = 18.dp)
-                    ) {
-                        // Left & Right Semicircular notches
+                    if (qrCredentials != null) {
+                        // Bottom Perforated QR Section with Cutout Semicircles
                         Box(
                             modifier = Modifier
-                                .size(18.dp)
-                                .align(Alignment.TopStart)
-                                .offset(x = (-27).dp, y = (-25).dp)
-                                .clip(CircleShape)
-                                .background(AppShellBg)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(18.dp)
-                                .align(Alignment.TopEnd)
-                                .offset(x = 27.dp, y = (-25).dp)
-                                .clip(CircleShape)
-                                .background(AppShellBg)
-                        )
-
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomStart = 25.dp, bottomEnd = 25.dp))
+                                .background(Color.White)
+                                .padding(vertical = 16.dp, horizontal = 18.dp)
                         ) {
-                            // Live TOTP status indicator
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF29B594))
-                                )
-                                Text(
-                                    text = "MÃ QR TỰ ĐỘNG LÀM MỚI SAU $remainingSeconds GIÂY",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFF166B5B)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            // Interactive QR Code Box with Anti-Pass Privacy Shield & Live Hologram
+                            // Left & Right Semicircular notches
                             Box(
                                 modifier = Modifier
-                                    .size(216.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(if (isQrShielded) Color(0xFF0F172A) else Color.White)
-                                    .border(
-                                        width = 1.5.dp,
-                                        color = if (isQrShielded) Color(0xFFEF4444) else Color(0xFFE5E8EF),
-                                        shape = RoundedCornerShape(18.dp)
-                                    )
-                                    .padding(14.dp),
-                                contentAlignment = Alignment.Center
+                                    .size(18.dp)
+                                    .align(Alignment.TopStart)
+                                    .offset(x = (-27).dp, y = (-25).dp)
+                                    .clip(CircleShape)
+                                    .background(AppShellBg)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 27.dp, y = (-25).dp)
+                                    .clip(CircleShape)
+                                    .background(AppShellBg)
+                            )
+
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                if (isQrShielded) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                        modifier = Modifier.fillMaxSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.VisibilityOff,
-                                            contentDescription = "Locked QR",
-                                            tint = Color(0xFFF87171),
-                                            modifier = Modifier.size(34.dp)
+                                if (!isQrShielded) {
+                                    Text(
+                                        text = "Đưa mã QR cho nhân viên soát vé",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextDark
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                }
+
+                                // Interactive QR Code Box with Anti-Pass Privacy Shield & Live Hologram
+                                Box(
+                                    modifier = Modifier
+                                        .size(216.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(if (isQrShielded) Color(0xFF0F172A) else Color.White)
+                                        .border(
+                                            width = 1.5.dp,
+                                            color = if (isQrShielded) Color(0xFFEF4444) else Color(0xFFE5E8EF),
+                                            shape = RoundedCornerShape(18.dp)
                                         )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "CHỐNG PASS VÉ",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = shieldReason,
-                                            fontSize = 9.sp,
-                                            color = Color(0xFFCBD5E1),
-                                            lineHeight = 12.sp,
-                                            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
-                                        )
-                                        Button(
-                                            onClick = {
-                                                onRequireBiometric(
-                                                    "Mở khóa Mã QR Vé",
-                                                    "Xác nhận chủ sở hữu vé để hiển thị lại mã QR động"
-                                                ) {
-                                                    isQrShielded = false
-                                                    SecureTicketHceService.activeTicketId = ticket.id
-                                                    isNfcActive = true
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.height(30.dp)
+                                        .padding(14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isQrShielded) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier.fillMaxSize()
                                         ) {
-                                            Text("Xác thực Mở lại", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            Icon(
+                                                imageVector = Icons.Default.VisibilityOff,
+                                                contentDescription = null,
+                                                tint = Color(0xFFF87171),
+                                                modifier = Modifier.size(34.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = "Mã QR đã khóa",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White
+                                            )
+                                            Text(
+                                                text = shieldReason,
+                                                fontSize = 9.sp,
+                                                color = Color(0xFFCBD5E1),
+                                                lineHeight = 12.sp,
+                                                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    onRequireBiometric(
+                                                        "Mở khóa Mã QR Vé",
+                                                        "Xác thực để hiển thị lại mã QR"
+                                                    ) {
+                                                        isQrShielded = false
+                                                        isNfcActive = true
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("Mở lại mã QR", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            }
                                         }
+                                    } else if (qrBitmap != null) {
+                                        Image(
+                                            bitmap = qrBitmap!!.asImageBitmap(),
+                                            contentDescription = "Mã QR soát vé",
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        CircularProgressIndicator(
+                                            color = PrimaryBlue,
+                                            modifier = Modifier.size(36.dp)
+                                        )
                                     }
-                                } else if (qrBitmap != null) {
-                                    Image(
-                                        bitmap = qrBitmap!!.asImageBitmap(),
-                                        contentDescription = "Dynamic Secure QR Code",
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    CircularProgressIndicator(
-                                        color = PrimaryBlue,
-                                        modifier = Modifier.size(36.dp)
-                                    )
                                 }
                             }
+                        }
+                    } else if (isTicketValid) {
+                        Text(
+                            text = if (statusConfirmed) "Dữ liệu vé chưa đủ để hiển thị mã QR."
+                            else "Cần kết nối máy chủ để xác nhận vé trước khi hiển thị mã QR.",
+                            modifier = Modifier.fillMaxWidth().background(Color.White).padding(16.dp),
+                            fontSize = 12.sp,
+                            color = TextMuted
+                        )
+                    }
+                }
 
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // Smooth Progress Bar for 30s countdown
-                            val smoothProgress by animateFloatAsState(
-                                targetValue = (remainingSeconds / 30f).coerceIn(0f, 1f),
-                                animationSpec = if (remainingSeconds >= 29) {
-                                    tween(durationMillis = 250, easing = FastOutSlowInEasing)
-                                } else {
-                                    tween(durationMillis = 1000, easing = LinearEasing)
-                                },
-                                label = "qr_countdown_progress"
-                            )
+                if (isTicketValid) {
+                    // ================= NFC STATUS CARD =================
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isNfcActive = !isNfcActive },
+                        shape = RoundedCornerShape(18.dp),
+                        backgroundColor = if (isNfcActive) Color(0xFFEAF4FF) else Color(0xFFF0F2F6)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp)
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFFE7EAF0))
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(smoothProgress)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(PrimaryBlue)
+                                Icon(
+                                    imageVector = Icons.Default.Nfc,
+                                    contentDescription = null,
+                                    tint = PrimaryBlue,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isNfcActive) "Soát vé bằng cách chạm" else "Soát vé bằng cách chạm đã tắt",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF234C85)
+                                )
+                                Text(
+                                    text = "Đưa điện thoại sát máy soát vé",
+                                    fontSize = 10.sp,
+                                    color = Color(0xFF234C85).copy(alpha = 0.8f),
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.White.copy(alpha = 0.9f)
+                            ) {
+                                Text(
+                                    text = if (isNfcActive) "SẴN SÀNG" else "BẬT",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PrimaryBlue,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // ================= NFC STATUS CARD =================
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { isNfcActive = !isNfcActive },
-                    shape = RoundedCornerShape(18.dp),
-                    backgroundColor = if (isNfcActive) Color(0xFFEAF4FF) else Color(0xFFF0F2F6)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Nfc,
-                                contentDescription = null,
-                                tint = PrimaryBlue,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isNfcActive) "Check-in không chạm NFC đang bật" else "NFC đã tạm dừng",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF234C85)
-                            )
-                            Text(
-                                text = "Chạm điện thoại vào máy soát vé để check-in",
-                                fontSize = 10.sp,
-                                color = Color(0xFF234C85).copy(alpha = 0.8f),
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color.White.copy(alpha = 0.9f)
-                        ) {
-                            Text(
-                                text = if (isNfcActive) "SẴN SÀNG" else "BẬT",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = PrimaryBlue,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
+                if (isTicketValid && offlineVerified == false) {
+                    SemanticAlertBanner(
+                        type = AlertType.WARNING,
+                        message = "Không thể xác minh vé trên thiết bị này."
+                    )
                 }
 
-                // ================= OFFLINE ECDSA P-256 CERTIFICATE BADGE =================
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    backgroundColor = if (offlineVerified == true) SuccessBg else Color.White,
-                    borderColor = if (offlineVerified == true) SuccessBorder else BorderLight
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                if (provenance?.transfers?.isNotEmpty() == true) {
+                    // ================= OWNERSHIP PROVENANCE CHAIN =================
+                    GlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        onClick = { showProvenanceDetails = !showProvenanceDetails }
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.VerifiedUser,
-                            contentDescription = null,
-                            tint = if (offlineVerified == true) SuccessFg else PrimaryBlue,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Lịch sử chuyển nhượng",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = TextDark
+                                )
+                                Icon(
+                                    imageVector = if (showProvenanceDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = TextMuted
+                                )
+                            }
+                            val prov = provenance
                             Text(
-                                text = when (offlineVerified) {
-                                    true -> "Chứng thư số ECDSA P-256 (Verified Offline)"
-                                    false -> "Cảnh báo: Chữ ký ECDSA không khớp!"
-                                    null -> "Chứng thư số ECDSA P-256 (Đang kiểm tra...)"
+                                text = if (prov != null) {
+                                    "Chủ gốc: ${prov.originalOwnerName} (${prov.originalOwnerEmailMasked}) · ${prov.transfers.size} lần chuyển"
+                                } else {
+                                    "Đang tải chuỗi nguồn gốc vé từ máy chủ..."
                                 },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (offlineVerified == true) SuccessFg else TextDark
-                            )
-                            val zoneLabel = provenance?.seatZone ?: ticket.seatZone
-                            val seatLabel = provenance?.seatNumber ?: ticket.seatNumber
-                            Text(
-                                text = buildString {
-                                    if (offlineVerified != null) append("Xác minh cục bộ ${offlineVerifyMs}ms")
-                                    if (!zoneLabel.isNullOrBlank()) append(" · Khu $zoneLabel ${seatLabel ?: ""}")
-                                }.ifBlank { "secp256r1 · SHA-256" },
                                 fontSize = 10.sp,
                                 color = TextMuted
                             )
-                        }
-                    }
-                }
-
-                // ================= OWNERSHIP PROVENANCE CHAIN =================
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    onClick = { showProvenanceDetails = !showProvenanceDetails }
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Chuỗi Sở hữu & Lịch sử Chuyển nhượng",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = TextDark
-                            )
-                            Icon(
-                                imageVector = if (showProvenanceDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = TextMuted
-                            )
-                        }
-                        val prov = provenance
-                        Text(
-                            text = if (prov != null) {
-                                "Chủ gốc: ${prov.originalOwnerName} (${prov.originalOwnerEmailMasked}) · ${prov.transfers.size} lần chuyển"
-                            } else {
-                                "Đang tải chuỗi nguồn gốc vé từ máy chủ..."
-                            },
-                            fontSize = 10.sp,
-                            color = TextMuted
-                        )
-                        AnimatedVisibility(visible = showProvenanceDetails && prov != null) {
-                            prov?.let { p ->
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    HorizontalDivider(color = BorderLight)
-                                    Text(
-                                        text = "• Khởi tạo gốc: ${p.originalOwnerName} (${p.originalOwnerEmailMasked})",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TextDark
-                                    )
-                                    p.transfers.forEachIndexed { idx, hop ->
+                            AnimatedVisibility(visible = showProvenanceDetails && prov != null) {
+                                prov?.let { p ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        HorizontalDivider(color = BorderLight)
                                         Text(
-                                            text = "• Chuyển #${idx + 1}: ${hop.fromName} → ${hop.toName} (${hop.toEmailMasked})",
+                                            text = "• Khởi tạo gốc: ${p.originalOwnerName} (${p.originalOwnerEmailMasked})",
                                             fontSize = 11.sp,
-                                            color = PrimaryBlue,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextDark
                                         )
+                                        p.transfers.forEachIndexed { idx, hop ->
+                                            Text(
+                                                text = "• Chuyển #${idx + 1}: ${hop.fromName} → ${hop.toName} (${hop.toEmailMasked})",
+                                                fontSize = 11.sp,
+                                                color = PrimaryBlue,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
-                                    CryptoTerminalBox(
-                                        title = "ECDSA P-256 CANONICAL PROOF",
-                                        badgeText = if (offlineVerified == true) "VERIFIED" else "SIGNED",
-                                        lines = listOf(
-                                            "canonical" to p.canonicalString,
-                                            "sig" to "${p.serverSignature.take(40)}..."
-                                        )
-                                    )
                                 }
                             }
-                        }
-                    }
-                }
-
-                // ================= HARDWARE-SIGNED TICKET REFUND =================
-                if (ticket.status == "ACTIVE" || ticket.status == null) {
-                    OutlinedButton(
-                        onClick = { showRefundConfirm = true },
-                        enabled = !isRefunding,
-                        shape = RoundedCornerShape(14.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, DangerBorder),
-                        modifier = Modifier.fillMaxWidth().height(46.dp)
-                    ) {
-                        if (isRefunding) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = DangerFg)
-                        } else {
-                            Text(
-                                text = "Hoàn trả vé & Hủy giữ chỗ",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = DangerFg
-                            )
                         }
                     }
                 }
@@ -681,71 +616,8 @@ fun TicketDetailScreen(
         }
     }
 
-    if (showRefundConfirm) {
-        AlertDialog(
-            onDismissRequest = { showRefundConfirm = false },
-            containerColor = Color.White,
-            title = { Text("Xác nhận hoàn trả vé?", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp) },
-            text = {
-                Text(
-                    "Thao tác này sẽ thu hồi vĩnh viễn mã QR/NFC của vé ${ticket.ticketCode} và trả ghế về kho sự kiện.",
-                    fontSize = 12.sp,
-                    color = TextMuted
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showRefundConfirm = false
-                        onRequireBiometric(
-                            "Xác nhận hoàn trả vé",
-                            "Xác thực sinh trắc học để hoàn trả vé"
-                        ) {
-                            isRefunding = true
-                            scope.launch {
-                                try {
-                                    val nonce = UUID.randomUUID().toString().replace("-", "")
-                                    val ts = System.currentTimeMillis() / 1000L
-                                    val sig = withContext(Dispatchers.Default) {
-                                        KeystoreManager.signRefundPayload(ticket.id, nonce, ts)
-                                    }
-                                    val res = ApiClient.getService(context).refundTicket(
-                                        ticket.id,
-                                        RefundTicketRequest(clientNonce = nonce, timestamp = ts, deviceSignature = sig)
-                                    )
-                                    if (res.isSuccessful && res.body()?.success == true) {
-                                        SecureTicketHceService.activeTicketId = null
-                                        withContext(Dispatchers.IO) {
-                                            val updated = ticketVault.loadTicketsDecrypted().filterNot { it.id == ticket.id }
-                                            ticketVault.saveTicketsEncrypted(updated)
-                                        }
-                                        Toast.makeText(context, "Đã hoàn trả vé thành công!", Toast.LENGTH_SHORT).show()
-                                        onBack()
-                                    } else {
-                                        Toast.makeText(context, res.body()?.error ?: "Hoàn trả thất bại", Toast.LENGTH_SHORT).show()
-                                    }
-                                } catch (e: Exception) {
-                                    if (e is kotlinx.coroutines.CancellationException) throw e
-                                    Toast.makeText(context, "Lỗi: ${e.message}", Toast.LENGTH_SHORT).show()
-                                } finally {
-                                    isRefunding = false
-                                }
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DangerFg)
-                ) {
-                    Text("Xác nhận hoàn trả", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRefundConfirm = false }) { Text("Đóng") }
-            }
-        )
-    }
-
     // ================= TRANSFER MODAL: 3 BƯỚC XÁC THỰC (Verify recipient -> Confirm -> Biometric + TEE signature) =================
-    if (showTransferModal) {
+    if (isTicketValid && showTransferModal) {
         SecureTransferSheet(
             ticket = ticket,
             onDismiss = { showTransferModal = false },
@@ -1031,27 +903,16 @@ private fun SecureTransferSheet(
                         }
                     } else {
                         Text(
-                            "Giao dịch sẽ được xác nhận an toàn trên thiết bị này " +
-                                "kèm nonce dùng-một-lần và timestamp ±60s để chống phát lại.",
+                            "Xác thực để xác nhận chuyển vé cho ${r.fullName}.",
                             fontSize = 11.sp, color = TextMuted, lineHeight = 16.sp,
                             modifier = Modifier.padding(top = 14.dp)
                         )
-                        Surface(
-                            shape = RoundedCornerShape(10.dp), color = Color(0xFFF8FAFC),
-                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-                        ) {
-                            Text(
-                                "TRANSFER:${ticket.id.take(8)}…:${r.email}:<nonce>:<ts>",
-                                fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF334155),
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
                         Spacer(Modifier.height(16.dp))
                         Button(
                             onClick = {
                                 onRequireBiometric(
                                     "Xác nhận chuyển nhượng vé",
-                                    "Ký lệnh chuyển vé ${ticket.ticketCode} cho ${r.fullName}"
+                                    "Chuyển vé ${ticket.ticketCode} cho ${r.fullName}"
                                 ) {
                                     isBusy = true
                                     errorText = null
@@ -1101,7 +962,7 @@ private fun SecureTransferSheet(
                             else {
                                 Icon(Icons.Default.Fingerprint, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Xác thực vân tay & ký chuyển vé", fontWeight = FontWeight.ExtraBold)
+                                Text("Xác thực và chuyển vé", fontWeight = FontWeight.ExtraBold)
                             }
                         }
                         TextButton(onClick = { step = 2 }, enabled = !isBusy, modifier = Modifier.fillMaxWidth()) {

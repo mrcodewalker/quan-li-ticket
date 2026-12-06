@@ -92,7 +92,8 @@ data class Ticket(
     @SerializedName(value = "ticket_price", alternate = ["ticketPrice"]) val ticketPrice: Double? = null,
     @SerializedName(value = "transfer_count", alternate = ["transferCount"]) val transferCount: Int? = 0,
     @SerializedName(value = "seat_zone", alternate = ["seatZone"]) val seatZone: String? = null,
-    @SerializedName(value = "seat_number", alternate = ["seatNumber"]) val seatNumber: String? = null
+    @SerializedName(value = "seat_number", alternate = ["seatNumber"]) val seatNumber: String? = null,
+    @SerializedName(value = "event_end_time", alternate = ["eventEndTime", "endTime"]) val eventEndTime: String? = null
 )
 
 // --- Anti-scam: xác minh người nhận trước khi chuyển nhượng ---
@@ -128,10 +129,6 @@ data class JoinQueueRequest(
 
 data class LeaveQueueRequest(
     @SerializedName("queueId") val queueId: String
-)
-
-data class CancelOrderRequest(
-    @SerializedName("orderId") val orderId: String
 )
 
 data class QueueData(
@@ -296,13 +293,6 @@ data class TicketProvenanceData(
     @SerializedName("currentOwnerName") val currentOwnerName: String = "",
     @SerializedName("currentOwnerEmailMasked") val currentOwnerEmailMasked: String = "",
     @SerializedName("transfers") val transfers: List<ProvenanceTransferHop> = emptyList()
-)
-
-data class RefundTicketRequest(
-    @SerializedName("clientNonce") val clientNonce: String,
-    @SerializedName("timestamp") val timestamp: Long,
-    @SerializedName("deviceSignature") val deviceSignature: String,
-    @SerializedName("reason") val reason: String = "Chủ vé tự yêu cầu hoàn trả"
 )
 
 data class SimulatePaymentRequest(

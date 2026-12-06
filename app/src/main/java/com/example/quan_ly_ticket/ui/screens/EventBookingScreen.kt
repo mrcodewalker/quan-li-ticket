@@ -45,6 +45,9 @@ import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.ui.components.EventCoverImage
 import com.example.quan_ly_ticket.ui.components.FrostedIconButton
 import com.example.quan_ly_ticket.ui.components.GlassCard
+import com.example.quan_ly_ticket.ui.components.StadiumSeat
+import com.example.quan_ly_ticket.ui.components.StadiumSeatStatus
+import com.example.quan_ly_ticket.ui.components.Stadium3DView
 import com.example.quan_ly_ticket.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -107,6 +110,20 @@ fun EventBookingScreen(
 
     var selectedSeat by remember { mutableStateOf<String?>(null) }
     var waitingQueueData by remember { mutableStateOf<QueueData?>(null) }
+    val arenaSeats = remember(zones, soldSet, heldSet, activeZone.code, selectedSeat) {
+        zones.flatMap { zone ->
+            zone.seatNumbers.ifEmpty { (10..49).map(Int::toString) }.map { seatNumber ->
+                val seatKey = "${zone.code}$seatNumber"
+                val status = when {
+                    seatKey in soldSet -> StadiumSeatStatus.SOLD
+                    seatKey in heldSet -> StadiumSeatStatus.HELD
+                    zone.code == activeZone.code && seatNumber == selectedSeat -> StadiumSeatStatus.SELECTED
+                    else -> StadiumSeatStatus.AVAILABLE
+                }
+                StadiumSeat(zone.code, seatNumber, status)
+            }
+        }
+    }
 
     // Auto-select first available seat whenever zone or occupancy changes
     LaunchedEffect(activeZone.code, soldSet, heldSet) {
@@ -367,30 +384,52 @@ fun EventBookingScreen(
                     GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Sơ đồ Sân khấu & Phân khu (Chạm để chọn)",
+                                text = "Mô phỏng sân 360°",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = TextDark
                             )
 
-                            // Main Stage Banner
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        Brush.horizontalGradient(listOf(PrimaryNavy, PrimaryBlue))
-                                    ),
-                                contentAlignment = Alignment.Center
+                            Stadium3DView(
+                                selectedZoneCode = activeZone.code,
+                                seats = arenaSeats,
+                                onSeatTap = { zoneCode, seatNumber, status ->
+                                    selectedZoneCode = zoneCode
+                                    when (status) {
+                                        StadiumSeatStatus.AVAILABLE,
+                                        StadiumSeatStatus.SELECTED -> {
+                                            selectedSeat = seatNumber
+                                            errorBanner = null
+                                        }
+                                        StadiumSeatStatus.HELD -> Toast.makeText(
+                                            context,
+                                            "Ghế $zoneCode · $seatNumber đang được giữ.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        StadiumSeatStatus.SOLD -> Toast.makeText(
+                                            context,
+                                            "Ghế $zoneCode · $seatNumber đã được đặt.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                height = 230.dp
+                            )
+                            Text(
+                                text = "Kéo để xoay · Chụm để thu phóng · Chạm ghế để chọn",
+                                fontSize = 10.sp,
+                                color = TextMuted,
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "SÂN KHẤU CHÍNH 360°",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = Color.White,
-                                    letterSpacing = 1.sp
-                                )
+                                SeatLegendChip("Trống", Color(0xFF22C55E), Color(0xFF22C55E), Color(0xFF14532D))
+                                SeatLegendChip("Đang giữ", Color(0xFFF59E0B), Color(0xFFF59E0B), Color(0xFF78350F))
+                                SeatLegendChip("Đã đặt", Color(0xFFEF4444), Color(0xFFEF4444), Color.White)
+                                SeatLegendChip("Đang chọn", PrimaryBlue, PrimaryBlue, Color.White)
                             }
 
                             // Row 1: STAGE-V
@@ -499,10 +538,10 @@ fun EventBookingScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                SeatLegendChip("Trống", Color(0xFFF8FAFC), BorderLight, TextDark)
+                                SeatLegendChip("Trống", Color(0xFFDCFCE7), Color(0xFF86EFAC), Color(0xFF166534))
                                 SeatLegendChip("Đang chọn", PrimaryBlue, PrimaryBlue, Color.White)
                                 SeatLegendChip("Giữ 5p", WarningBg, WarningBorder, WarningFg)
-                                SeatLegendChip("Đã bán", Color(0xFFE2E8F0), Color(0xFFCBD5E1), TextSubtle)
+                                SeatLegendChip("Đã bán", Color(0xFFFEE2E2), Color(0xFFFCA5A5), Color(0xFF991B1B))
                             }
 
                             val seats = activeZone.seatNumbers.ifEmpty { (10..49).map { it.toString() } }
@@ -519,21 +558,21 @@ fun EventBookingScreen(
                                             val isSelected = selectedSeat == seatNum && !isSold && !isHeld
                                             val bg = when {
                                                 isSelected -> PrimaryBlue
-                                                isSold -> Color(0xFFE2E8F0)
+                                                isSold -> Color(0xFFFEE2E2)
                                                 isHeld -> WarningBg
-                                                else -> Color(0xFFF8FAFC)
+                                                else -> Color(0xFFDCFCE7)
                                             }
                                             val border = when {
                                                 isSelected -> PrimaryBlue
-                                                isSold -> Color(0xFFCBD5E1)
+                                                isSold -> Color(0xFFFCA5A5)
                                                 isHeld -> WarningBorder
-                                                else -> BorderLight
+                                                else -> Color(0xFF86EFAC)
                                             }
                                             val fg = when {
                                                 isSelected -> Color.White
-                                                isSold -> TextSubtle
+                                                isSold -> Color(0xFF991B1B)
                                                 isHeld -> WarningFg
-                                                else -> TextDark
+                                                else -> Color(0xFF166534)
                                             }
                                             Box(
                                                 modifier = Modifier

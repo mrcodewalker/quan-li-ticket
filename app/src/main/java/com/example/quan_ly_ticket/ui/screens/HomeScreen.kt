@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
 import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.CreateOrderData
-import com.example.quan_ly_ticket.data.model.CancelOrderRequest
 import com.example.quan_ly_ticket.data.model.CreateOrderRequest
 import com.example.quan_ly_ticket.data.model.Event
 import com.example.quan_ly_ticket.data.model.JoinQueueRequest
@@ -50,6 +49,8 @@ import com.example.quan_ly_ticket.data.model.OrderHistoryItem
 import com.example.quan_ly_ticket.data.model.QueueData
 import com.example.quan_ly_ticket.data.model.RefreshTokenRequest
 import com.example.quan_ly_ticket.data.model.Ticket
+import com.example.quan_ly_ticket.data.model.TicketAvailability
+import com.example.quan_ly_ticket.data.model.availabilityAt
 import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.security.SecurityCheck
 import com.example.quan_ly_ticket.ui.components.CryptoTerminalBox
@@ -92,6 +93,7 @@ fun HomeScreen(
 
     var events by remember { mutableStateOf<List<Event>>(emptyList()) }
     var myTickets by remember { mutableStateOf<List<Ticket>>(emptyList()) }
+    var ticketClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isLoading by remember { mutableStateOf(false) }
     var incomingTicketBanner by remember { mutableStateOf<Ticket?>(null) }
     var waitingQueueEventId by remember { mutableStateOf<String?>(null) }
@@ -197,6 +199,7 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         while (isActive) {
             delay(5000L)
+            ticketClock = System.currentTimeMillis()
             if (!hasLoadedInitialTickets) continue
             try {
                 val api = ApiClient.getService(context)
@@ -252,9 +255,10 @@ fun HomeScreen(
         }
     }
 
-    val activeTicketCount = remember(myTickets) {
-        myTickets.count { it.status == "ACTIVE" || it.status == null }
+    val ticketsWithAvailability = remember(myTickets, ticketClock) {
+        myTickets.map { it to it.availabilityAt(ticketClock) }
     }
+    val activeTicketCount = ticketsWithAvailability.count { (_, availability) -> availability == TicketAvailability.VALID }
 
     AppBackground {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -290,7 +294,7 @@ fun HomeScreen(
                     )
 
                     NavigationTab.TICKETS -> TicketsWalletView(
-                        tickets = myTickets,
+                        tickets = ticketsWithAvailability,
                         isLoading = isLoading,
                         onRefresh = { refreshData() },
                         onOpenOrders = {
@@ -300,7 +304,7 @@ fun HomeScreen(
                         onSelectTicket = { ticket ->
                             onRequireBiometric(
                                 "Mở vé điện tử",
-                                "Xác thực sinh trắc học để xem mã QR và check-in"
+                                "Xác thực sinh trắc học để xem chi tiết vé"
                             ) {
                                 onSelectTicket(ticket)
                             }
@@ -533,49 +537,34 @@ fun HomeScreen(
                                     )
                                 }
                                 if (isPending) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = {
-                                                showOrderHistorySheet = false
-                                                onProceedToPayment(
-                                                    CreateOrderData(
-                                                        orderId = item.orderId,
-                                                        orderCode = item.orderCode,
-                                                        eventId = item.eventId,
-                                                        eventTitle = item.eventTitle,
-                                                        amount = item.amount,
-                                                        seatZone = item.seatZone,
-                                                        seatNumber = item.seatNumber,
-                                                        bankId = "MB",
-                                                        bankAccountNo = "0696961698888",
-                                                        accountName = "MB BANK",
-                                                        transferContent = item.transferContent,
-                                                        qrImageUrl = item.qrImageUrl ?: "",
-                                                        qrPayload = item.qrPayload,
-                                                        expiresAt = item.expiresAt,
-                                                        ttlSeconds = item.ttlSeconds
-                                                    )
+                                    Button(
+                                        onClick = {
+                                            showOrderHistorySheet = false
+                                            onProceedToPayment(
+                                                CreateOrderData(
+                                                    orderId = item.orderId,
+                                                    orderCode = item.orderCode,
+                                                    eventId = item.eventId,
+                                                    eventTitle = item.eventTitle,
+                                                    amount = item.amount,
+                                                    seatZone = item.seatZone,
+                                                    seatNumber = item.seatNumber,
+                                                    bankId = "MB",
+                                                    bankAccountNo = "0696961698888",
+                                                    accountName = "MB BANK",
+                                                    transferContent = item.transferContent,
+                                                    qrImageUrl = item.qrImageUrl ?: "",
+                                                    qrPayload = item.qrPayload,
+                                                    expiresAt = item.expiresAt,
+                                                    ttlSeconds = item.ttlSeconds
                                                 )
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("Tiếp tục thanh toán (${item.ttlSeconds}s)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    try {
-                                                        ApiClient.getService(context).cancelOrder(CancelOrderRequest(item.orderId))
-                                                        loadOrderHistory()
-                                                    } catch (_: Exception) {}
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Text("Hủy", fontSize = 11.sp, color = DangerFg, fontWeight = FontWeight.Bold)
-                                        }
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Tiếp tục thanh toán (${item.ttlSeconds}s)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -1079,7 +1068,7 @@ private fun HomeMainView(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TicketsWalletView(
-    tickets: List<Ticket>,
+    tickets: List<Pair<Ticket, TicketAvailability>>,
     isLoading: Boolean,
     onRefresh: () -> Unit,
     onOpenOrders: () -> Unit,
@@ -1089,19 +1078,12 @@ private fun TicketsWalletView(
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
 
-    val activeTickets = remember(tickets, searchQuery) {
-        tickets.filter { (it.status == "ACTIVE" || it.status == null) }.filter {
+    val (activeTickets, pastTickets) = remember(tickets, searchQuery) {
+        tickets.filter { (ticket, _) ->
             searchQuery.isBlank() ||
-                (it.eventTitle ?: "").contains(searchQuery, ignoreCase = true) ||
-                it.ticketCode.contains(searchQuery, ignoreCase = true)
-        }
-    }
-    val pastTickets = remember(tickets, searchQuery) {
-        tickets.filter { it.status != "ACTIVE" && it.status != null }.filter {
-            searchQuery.isBlank() ||
-                (it.eventTitle ?: "").contains(searchQuery, ignoreCase = true) ||
-                it.ticketCode.contains(searchQuery, ignoreCase = true)
-        }
+                ticket.eventTitle.orEmpty().contains(searchQuery, ignoreCase = true) ||
+                ticket.ticketCode.contains(searchQuery, ignoreCase = true)
+        }.partition { (_, availability) -> availability == TicketAvailability.VALID }
     }
 
     PullToRefreshBox(
@@ -1304,10 +1286,10 @@ private fun TicketsWalletView(
                                 }
                             }
                         } else {
-                            activeTickets.forEach { ticket ->
+                            activeTickets.forEach { (ticket, availability) ->
                                 TicketStubCard(
                                     ticket = ticket,
-                                    isPast = false,
+                                    availability = availability,
                                     onClick = { onSelectTicket(ticket) }
                                 )
                             }
@@ -1319,14 +1301,14 @@ private fun TicketsWalletView(
                                     modifier = Modifier.fillMaxWidth().padding(24.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Text("Chưa có vé đã sử dụng", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextMuted)
+                                    Text("Chưa có vé trong lịch sử", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextMuted)
                                 }
                             }
                         } else {
-                            pastTickets.forEach { ticket ->
+                            pastTickets.forEach { (ticket, availability) ->
                                 TicketStubCard(
                                     ticket = ticket,
-                                    isPast = true,
+                                    availability = availability,
                                     onClick = { onSelectTicket(ticket) }
                                 )
                             }
