@@ -531,11 +531,11 @@ fun LoginScreen(
 
     if (showEvaluatorSheet) {
         val personas = listOf(
-            Triple("KH A · Minh Anh", "customer@secureticket.com", "CUSTOMER"),
-            Triple("KH B · Hoàng Nam", "friend@example.com", "CUSTOMER"),
-            Triple("KH C · Khánh Linh", "linh.pham@secureticket.com", "CUSTOMER"),
-            Triple("Nhân viên Soát vé", "staff@secureticket.com", "STAFF"),
-            Triple("Ban Tổ Chức", "organizer@secureticket.com", "ORGANIZER")
+            Triple("KH A · Minh Anh (Ví vé mẫu)", "customer@secureticket.com", "CUSTOMER"),
+            Triple("KH B · Hoàng Nam (Nhận vé)", "friend@example.com", "CUSTOMER"),
+            Triple("Trần Quốc Bảo (Cổng Soát Vé)", "staff@secureticket.com", "STAFF"),
+            Triple("TicketShield VN (Ban Tổ Chức)", "organizer@secureticket.com", "ORGANIZER"),
+            Triple("Quản Trị Hệ Thống (Root RBAC)", "admin@secureticket.com", "ADMIN")
         )
         ModalBottomSheet(
             onDismissRequest = { showEvaluatorSheet = false },
@@ -554,7 +554,7 @@ fun LoginScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Evaluator Role Switcher",
+                        text = "Chuyển nhanh Role (RBAC Demo)",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = TextDark
@@ -570,6 +570,12 @@ fun LoginScreen(
                     }
                 }
                 personas.forEach { (label, personaEmail, role) ->
+                    val (badgeBg, badgeFg) = when (role) {
+                        "ADMIN" -> PurpleBg to PurpleText
+                        "ORGANIZER" -> InfoBg to PrimaryBlue
+                        "STAFF" -> SuccessBg to SuccessFg
+                        else -> Color(0xFFF1F5F9) to TextDark
+                    }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = Color(0xFFF8FAFC),
@@ -580,6 +586,17 @@ fun LoginScreen(
                             password = "SecureTicket@2026"
                             errorMessage = null
                             showEvaluatorSheet = false
+                            isLoading = true
+                            scope.launch {
+                                try {
+                                    performLoginAndBind(personaEmail, "SecureTicket@2026")
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
+                                    errorMessage = "Lỗi kết nối máy chủ: ${e.message}"
+                                } finally {
+                                    isLoading = false
+                                }
+                            }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -588,17 +605,17 @@ fun LoginScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextDark)
                                 Text(personaEmail, fontSize = 11.sp, color = TextMuted)
                             }
-                            Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFFEFF6FF)) {
+                            Surface(shape = RoundedCornerShape(8.dp), color = badgeBg) {
                                 Text(
                                     text = role,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = PrimaryBlue,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    color = badgeFg,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                 )
                             }
                         }

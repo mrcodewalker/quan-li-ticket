@@ -52,6 +52,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.quan_ly_ticket.data.api.ApiClient
+import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.ValidateQrRequest
 import com.example.quan_ly_ticket.data.model.ValidationResultData
 import com.example.quan_ly_ticket.security.NfcReaderHelper
@@ -73,13 +74,22 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
-fun ScannerScreen(onBack: () -> Unit) {
+fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
-    var currentMode by remember { mutableStateOf(ScannerMode.QR) }
+    val operatorRole = remember(context) { SecurePreferences(context).getUserRole()?.uppercase() }
+    val nfcAllowedForRole = operatorRole == "STAFF" || operatorRole == "ADMIN"
+    val roleLabel = when (operatorRole) {
+        "ADMIN" -> "Quản trị viên"
+        "ORGANIZER" -> "Ban tổ chức"
+        else -> "Nhân viên soát vé"
+    }
+    var currentMode by remember(initialMode, nfcAllowedForRole) {
+        mutableStateOf(if (initialMode == "nfc" && nfcAllowedForRole) ScannerMode.NFC else ScannerMode.QR)
+    }
     var isFlashOn by remember { mutableStateOf(false) }
     var showManualInput by remember { mutableStateOf(false) }
     var manualQrInput by remember { mutableStateOf("") }
@@ -230,8 +240,8 @@ fun ScannerScreen(onBack: () -> Unit) {
         }
     }
 
-    DisposableEffect(activity, currentMode) {
-        if (activity != null && currentMode == ScannerMode.NFC) {
+    DisposableEffect(activity, currentMode, nfcAllowedForRole) {
+        if (activity != null && currentMode == ScannerMode.NFC && nfcAllowedForRole) {
             NfcReaderHelper.enableNfcReader(activity, scope) { success, message, data ->
                 isValidating = false
                 validationMethod = "NFC HCE"
@@ -240,7 +250,7 @@ fun ScannerScreen(onBack: () -> Unit) {
             }
         }
         onDispose {
-            if (activity != null && currentMode == ScannerMode.NFC) NfcReaderHelper.disableNfcReader(activity)
+            if (activity != null && currentMode == ScannerMode.NFC && nfcAllowedForRole) NfcReaderHelper.disableNfcReader(activity)
         }
     }
 
@@ -256,6 +266,12 @@ fun ScannerScreen(onBack: () -> Unit) {
         gateLatencyMs = 0L
         scanLocked.set(false)
         barcodeCallback?.let { barcodeView?.decodeSingle(it) }
+    }
+
+    fun selectMode(mode: ScannerMode) {
+        if (isValidating || mode == currentMode || (mode == ScannerMode.NFC && !nfcAllowedForRole)) return
+        clearValidation()
+        currentMode = mode
     }
 
     val result = validationResult
@@ -294,7 +310,7 @@ fun ScannerScreen(onBack: () -> Unit) {
                 denied = cameraPermissionDenied,
                 isPermanentlyDenied = hasRequestedCameraPermission && activity?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == false,
                 onBack = onBack,
-                onUseNfc = { currentMode = ScannerMode.NFC },
+                onUseNfc = if (nfcAllowedForRole) ({ selectMode(ScannerMode.NFC) }) else null,
                 onRequestPermission = {
                     if (hasRequestedCameraPermission && activity?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == false) {
                         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
@@ -321,7 +337,7 @@ fun ScannerScreen(onBack: () -> Unit) {
                     )
                     Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("SOÁT VÉ", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
-                        Text("Quét QR để xác thực vé", color = Color(0xFFC4CBD6), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+                        Text(roleLabel, color = Color(0xFFC4CBD6), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                     CircleIconButton(
                         icon = Icons.Default.Bolt,
@@ -390,6 +406,7 @@ fun ScannerScreen(onBack: () -> Unit) {
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 currentMode = currentMode,
+                nfcAllowedForRole = nfcAllowedForRole,
                 isFlashOn = isFlashOn,
                 isValidating = isValidating,
                 validationResult = result,
@@ -399,7 +416,7 @@ fun ScannerScreen(onBack: () -> Unit) {
                 manualQrInput = manualQrInput,
                 checkStates = listOf(check1Json, check2Ecdsa, check3Totp, check4Replay),
                 gateLatencyMs = gateLatencyMs,
-                onSelectMode = { currentMode = it },
+                onSelectMode = ::selectMode,
                 onToggleManual = { showManualInput = !showManualInput },
                 onManualInputChange = { manualQrInput = it },
                 onSubmitManual = {
@@ -409,11 +426,11 @@ fun ScannerScreen(onBack: () -> Unit) {
                 },
                 onScanAgain = ::clearValidation
             )
-        } else {
+        } else if (currentMode == ScannerMode.NFC && nfcAllowedForRole) {
             NfcScannerView(
                 modifier = Modifier.fillMaxSize(),
                 currentMode = currentMode,
-                onSelectMode = { currentMode = it },
+                onSelectMode = ::selectMode,
                 onBack = onBack,
                 validationResult = result,
                 verifiedData = verifiedData,
@@ -449,7 +466,7 @@ private fun CameraPermissionState(
     denied: Boolean,
     isPermanentlyDenied: Boolean,
     onBack: () -> Unit,
-    onUseNfc: () -> Unit,
+    onUseNfc: (() -> Unit)?,
     onRequestPermission: () -> Unit
 ) {
     Column(
@@ -477,11 +494,13 @@ private fun CameraPermissionState(
             Spacer(Modifier.width(8.dp))
             Text(if (isPermanentlyDenied) "Mở cài đặt" else "Cho phép camera", fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = onUseNfc, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF17233A))) {
-            Icon(Icons.Default.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Dùng chế độ NFC", fontWeight = FontWeight.Bold)
+        if (onUseNfc != null) {
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onUseNfc, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF17233A))) {
+                Icon(Icons.Default.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Dùng chế độ NFC", fontWeight = FontWeight.Bold)
+            }
         }
         }
     }
@@ -491,6 +510,7 @@ private fun CameraPermissionState(
 private fun ScannerBottomPanel(
     modifier: Modifier,
     currentMode: ScannerMode,
+    nfcAllowedForRole: Boolean,
     isFlashOn: Boolean,
     isValidating: Boolean,
     validationResult: Pair<Boolean, String>?,
@@ -575,7 +595,7 @@ private fun ScannerBottomPanel(
                 }
             }
         }
-        ModeSelector(currentMode, onSelectMode)
+        if (nfcAllowedForRole) ModeSelector(currentMode, onSelectMode)
     }
 }
 
@@ -600,7 +620,7 @@ private fun ValidationResultCard(
         Column(Modifier.weight(1f)) {
             Text(if (success) "Vé hợp lệ · $method" else "Từ chối vé · $method", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
             Text(
-                if (success) listOfNotNull(data?.eventTitle, data?.ownerName).joinToString(" · ").ifBlank { result.second } else result.second,
+                if (success) listOfNotNull(data?.ticketCode, data?.eventTitle, data?.ownerName).joinToString(" · ").ifBlank { result.second } else result.second,
                 color = Color(0xFFE4EAF2), fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 3.dp)
             )
         }
@@ -699,7 +719,7 @@ private fun NfcScannerView(
             color = Color(0xFFB9C5D5), fontSize = 13.sp, lineHeight = 20.sp, textAlign = TextAlign.Center
         )
         if (validationResult?.first == true) {
-            Text("${verifiedData?.eventTitle.orEmpty()} · ${verifiedData?.ownerName.orEmpty()} · $validationMethod", color = Color(0xFF9BE8CB), fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp))
+            Text(listOfNotNull(verifiedData?.ticketCode, verifiedData?.eventTitle, verifiedData?.ownerName, validationMethod).joinToString(" · "), color = Color(0xFF9BE8CB), fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp))
         }
         Spacer(Modifier.weight(1f))
         ModeSelector(currentMode, onSelectMode)

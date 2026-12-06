@@ -25,6 +25,12 @@ async function seedData() {
 
     const sampleUsers = [
       {
+        email: 'admin@secureticket.com',
+        fullName: 'Quản Trị Hệ Thống SecureTicket',
+        phone: '0900000001',
+        role: 'ADMIN'
+      },
+      {
         email: 'organizer@secureticket.com',
         fullName: 'Ban Tổ Chức TicketShield VN',
         phone: '0901234567',
@@ -313,6 +319,7 @@ async function seedData() {
     console.log('   - Friend 3:  minhkhoa.le@gmail.com / SecureTicket@2026 (Lê Minh Khoa)');
     console.log('   - Staff:     staff@secureticket.com / SecureTicket@2026');
     console.log('   - Organizer: organizer@secureticket.com / SecureTicket@2026');
+    console.log('   - Admin:     admin@secureticket.com / SecureTicket@2026');
     process.exit(0);
   } catch (err) {
     console.error('[Seed] Error:', err);

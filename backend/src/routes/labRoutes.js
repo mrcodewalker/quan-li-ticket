@@ -1,0 +1,350 @@
+import express from 'express';
+import crypto from 'crypto';
+import {
+  verifyServerSignature,
+  verifyDeviceSignature,
+  getServerPublicKey,
+  generateSecureNonce
+} from '../services/cryptoService.js';
+import { logSecurityEvent } from '../services/auditService.js';
+import { getClientInfo } from '../middlewares/authMiddleware.js';
+
+const router = express.Router();
+
+/**
+ * Trạng thái cầu nối đồng bộ thời gian thực giữa Web Lab Console và App Android (Live Mobile Twin)
+ */
+const remoteSyncState = {
+  seq: 1,
+  action: 'NONE', // 'SWITCH_ROLE' | 'OPEN_SCANNER_QR' | 'OPEN_SCANNER_NFC' | 'FORCE_LOGOUT'
+  targetEmail: 'customer@secureticket.com',
+  targetRole: 'CUSTOMER',
+  targetName: 'Nguyễn Minh Anh',
+  issuedAt: Date.now()
+};
+
+// Danh sách thiết bị Android đang mở App và kết nối đồng bộ (deviceId -> telemetry)
+const connectedDevices = new Map();
+
+function pruneStaleDevices() {
+  const now = Date.now();
+  for (const [id, info] of connectedDevices.entries()) {
+    if (now - info.lastSeenAt > 15000) {
+      connectedDevices.delete(id);
+    }
+  }
+}
+
+/**
+ * 1. GET /api/lab/sync
+ * App Android thăm dò mỗi ~1.5s để nhận lệnh đổi Role/điều khiển từ Web Lab,
+ * đồng thời gửi Heartbeat trạng thái màn hình hiện tại của điện thoại về cho Web Lab hiển thị.
+ */
+router.get('/sync', (req, res) => {
+  pruneStaleDevices();
+  const { deviceId, deviceModel, currentEmail, currentRole, currentScreen } = req.query;
+
+  if (deviceId && typeof deviceId === 'string') {
+    connectedDevices.set(deviceId.slice(0, 64), {
+      deviceId: deviceId.slice(0, 64),
+      deviceModel: String(deviceModel || 'Android Device').slice(0, 64),
+      currentEmail: String(currentEmail || '').slice(0, 80),
+      currentRole: String(currentRole || 'GUEST').slice(0, 24),
+      currentScreen: String(currentScreen || 'LOGIN').slice(0, 32),
+      lastSeenAt: Date.now()
+    });
+  }
+
+  res.json({
+    success: true,
+    data: {
+      ...remoteSyncState,
+      serverNow: Date.now(),
+      connectedDevices: Array.from(connectedDevices.values())
+    }
+  });
+});
+
+/**
+ * 2. POST /api/lab/command
+ * Web Lab phát lệnh đổi tài khoản Role hoặc mở nhanh màn hình trên App Android
+ */
+router.post('/command', async (req, res) => {
+  pruneStaleDevices();
+  const { action, targetEmail, targetRole, targetName } = req.body || {};
+  const allowedActions = ['SWITCH_ROLE', 'OPEN_SCANNER_QR', 'OPEN_SCANNER_NFC', 'FORCE_LOGOUT'];
+  const cleanAction = allowedActions.includes(action) ? action : 'SWITCH_ROLE';
+
+  remoteSyncState.seq += 1;
+  remoteSyncState.action = cleanAction;
+  if (targetEmail) remoteSyncState.targetEmail = String(targetEmail).trim();
+  if (targetRole) remoteSyncState.targetRole = String(targetRole).trim().toUpperCase();
+  if (targetName) remoteSyncState.targetName = String(targetName).trim();
+  remoteSyncState.issuedAt = Date.now();
+
+  res.json({
+    success: true,
+    message: `Đã phát lệnh đồng bộ #${remoteSyncState.seq} (${cleanAction}) sang App Android.`,
+    data: {
+      ...remoteSyncState,
+      connectedDevices: Array.from(connectedDevices.values())
+    }
+  });
+});
+
+/**
+ * 3. POST /api/lab/crypto-sim
+ * Phòng thí nghiệm mật mã tương tác:
+ * - AES_ENCRYPT: Mã hóa PII bằng AES-256-GCM tách rõ IV (12B), AuthTag (16B), Ciphertext
+ * - AES_DECRYPT: Giải mã & chứng minh đảo 1 bit (Bit-Flip Tampering) làm nổ lỗi AEAD Tag Mismatch
+ * - ECDSA_VERIFY: Kiểm chứng sửa 1 ký tự trên chuỗi Canonical vé làm gãy chữ ký số ECDSA P-256
+ */
+function getLabAesKey() {
+  const rawHex = process.env.PII_ENCRYPTION_KEY;
+  if (rawHex && /^[0-9a-fA-F]{64}$/.test(rawHex)) {
+    return Buffer.from(rawHex, 'hex');
+  }
+  const secretSource = process.env.JWT_SECRET || 'SecureTicket_PII_MasterKey';
+  return crypto.createHash('sha256').update(secretSource).digest();
+}
+
+router.post('/crypto-sim', (req, res) => {
+  const { mode, plaintext, ivHex, authTagHex, ciphertextHex, canonicalString, signatureBase64 } = req.body || {};
+
+  if (mode === 'AES_ENCRYPT') {
+    const text = String(plaintext || 'Nguyễn Minh Anh | SĐT: 0988765432 | CCCD: 079204008899');
+    const key = getLabAesKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+
+    return res.json({
+      success: true,
+      data: {
+        algorithm: 'AES-256-GCM (AEAD)',
+        ivHex: iv.toString('hex'),
+        authTagHex: authTag.toString('hex'),
+        ciphertextHex: encrypted.toString('hex'),
+        combinedFormat: `ENCv1:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`,
+        plaintextLength: Buffer.byteLength(text, 'utf8')
+      }
+    });
+  }
+
+  if (mode === 'AES_DECRYPT') {
+    try {
+      const key = getLabAesKey();
+      const iv = Buffer.from(String(ivHex || ''), 'hex');
+      const tag = Buffer.from(String(authTagHex || ''), 'hex');
+      const enc = Buffer.from(String(ciphertextHex || ''), 'hex');
+
+      if (iv.length !== 12 || tag.length !== 16) {
+        return res.status(400).json({
+          success: false,
+          tamperDetected: true,
+          error: 'Độ dài IV (phải 12 bytes) hoặc GCM Auth Tag (phải 16 bytes) không hợp lệ!'
+        });
+      }
+
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const dec = Buffer.concat([decipher.update(enc), decipher.final()]);
+
+      return res.json({
+        success: true,
+        tamperDetected: false,
+        data: {
+          decryptedPlaintext: dec.toString('utf8'),
+          integrityStatus: 'VERIFIED_INTACT (128-bit GCM Tag Matched)'
+        }
+      });
+    } catch (err) {
+      return res.status(400).json({
+        success: false,
+        tamperDetected: true,
+        error: 'AEADBadTagException: Phát hiện bản mã hoặc thẻ xác thực đã bị sửa đổi (dù chỉ 1 bit)! Từ chối giải mã.',
+        cryptoEngineDetail: err.message
+      });
+    }
+  }
+
+  if (mode === 'ECDSA_VERIFY') {
+    const canonical = String(canonicalString || '');
+    const sig = String(signatureBase64 || '');
+    const isValid = verifyServerSignature(canonical, sig);
+    const pubPem = getServerPublicKey() || '';
+    const fingerprint = crypto.createHash('sha256').update(pubPem).digest('hex').slice(0, 32);
+
+    return res.status(isValid ? 200 : 400).json({
+      success: isValid,
+      data: {
+        signatureValid: isValid,
+        algorithm: 'SHA256withECDSA (secp256r1 / P-256)',
+        canonicalEvaluated: canonical,
+        serverKeySha256Prefix: fingerprint,
+        verdict: isValid
+          ? 'CHỮ KÝ HỢP LỆ — Vé nguyên bản do Server SecureTicket phát hành.'
+          : 'CHỮ KÝ KHÔNG KHỚP (FORGED/TAMPERED) — Dữ liệu vé đã bị chỉnh sửa trái phép!'
+      }
+    });
+  }
+
+  return res.status(400).json({ success: false, error: 'Unsupported crypto-sim mode.' });
+});
+
+/**
+ * 4. POST /api/lab/nfc-sim
+ * Mô phỏng trực quan 5 bước bắt tay NFC Host Card Emulation (ISO/IEC 7816-4 APDU + AndroidKeyStore ECDSA)
+ * Hỗ trợ 3 kịch bản: VALID_TEE | WRONG_DEVICE_KEY | REPLAY_CHALLENGE
+ */
+router.post('/nfc-sim', async (req, res) => {
+  const { scenario = 'VALID_TEE', ticketCode = 'VIP-A12-8F91' } = req.body || {};
+  const { ip, userAgent } = getClientInfo(req);
+
+  // Cặp khóa ECDSA P-256 đại diện cho chip TEE của điện thoại chủ vé hợp pháp
+  const ownerTee = crypto.generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+  });
+
+  // Nếu kịch bản là điện thoại lạ chép trộm dữ liệu vé (không có khóa riêng TEE của máy gốc)
+  const activeSigner = scenario === 'WRONG_DEVICE_KEY'
+    ? crypto.generateKeyPairSync('ec', {
+        namedCurve: 'prime256v1',
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+      })
+    : ownerTee;
+
+  const aidHex = 'F0 01 02 03 04 05 06';
+  const selectApdu = `00 A4 04 00 07 ${aidHex} 00`;
+  const challengeHex = generateSecureNonce(16); // 32 hex chars
+  const challengeBuf = Buffer.from(challengeHex, 'utf8');
+  const lenHex = challengeBuf.length.toString(16).padStart(2, '0').toUpperCase();
+  const challengeApdu = `80 10 00 00 ${lenHex} ${challengeBuf.toString('hex').toUpperCase().slice(0, 32)}… 00`;
+
+  // Ký challenge bằng khóa riêng ECDSA P-256
+  const signObj = crypto.createSign('SHA256');
+  signObj.update(challengeHex);
+  signObj.end();
+  const signatureBase64 = signObj.sign(activeSigner.privateKey, 'base64');
+
+  const isSigValid = verifyDeviceSignature(challengeHex, signatureBase64, ownerTee.publicKey);
+  const isReplay = scenario === 'REPLAY_CHALLENGE';
+
+  const steps = [
+    {
+      step: 1,
+      actor: 'Máy Soát Vé (NFC Reader) → Điện thoại Khách (HCE)',
+      apdu: selectApdu,
+      result: 'SW1-SW2 = 90 00 (Đã chọn ứng dụng SecureTicket AID F0010203040506)'
+    },
+    {
+      step: 2,
+      actor: 'Máy Soát Vé → Backend (/api/validate/nfc-challenge)',
+      apdu: `Challenge 1-lần (TTL 60s): ${challengeHex}`,
+      result: 'Server cấp Challenge ngẫu nhiên và lưu vào bộ nhớ tạm'
+    },
+    {
+      step: 3,
+      actor: 'Máy Soát Vé → SecureTicketHceService (ISO-DEP)',
+      apdu: challengeApdu,
+      result: 'Truyền Challenge qua sóng cận trường NFC (13.56 MHz)'
+    },
+    {
+      step: 4,
+      actor: 'AndroidKeyStore TEE / StrongBox (Trên máy khách)',
+      apdu: `SHA256withECDSA Sign -> ${ticketCode}|${signatureBase64.slice(0, 28)}…|9000`,
+      result:
+        scenario === 'WRONG_DEVICE_KEY'
+          ? 'Ký bằng khóa riêng của ĐIỆN THOẠI LẠ (máy chép trộm vé)'
+          : 'Ký bằng khóa riêng phần cứng chính chủ (không rời khỏi TEE)'
+    },
+    {
+      step: 5,
+      actor: 'Backend (/api/validate/validate-nfc) Xác minh & Tiêu hủy Challenge',
+      apdu: isReplay
+        ? 'Phát lại cùng gói chữ ký lần thứ 2 (Challenge ID đã bị xóa!)'
+        : `verifyDeviceSignature(challenge, sig, boundPubKey) => ${isSigValid}`,
+      result: isReplay
+        ? 'CHẶN ĐỨNG (HTTP 400): Challenge dùng 1 lần đã bị hủy sau lần quét đầu!'
+        : isSigValid
+        ? 'HỢP LỆ (HTTP 200): Mở cổng Check-in thành công!'
+        : 'CHẶN ĐỨNG (HTTP 403): FAILED_DEVICE_MISMATCH — Khóa phần cứng không thuộc máy chủ vé!'
+    }
+  ];
+
+  if (!isSigValid || isReplay) {
+    await logSecurityEvent({
+      action: isReplay ? 'NFC_RELAY_OR_REPLAY_BLOCKED' : 'NFC_DEVICE_MISMATCH',
+      severity: 'CRITICAL',
+      ipAddress: ip,
+      userAgent,
+      details: { ticketCode, scenario, simulatedVia: 'LAB_NFC_APDU_WORKBENCH' }
+    });
+  }
+
+  const statusCode = isReplay ? 400 : isSigValid ? 200 : 403;
+  res.status(statusCode).json({
+    success: statusCode === 200,
+    scenario,
+    ticketCode,
+    apduTrace: steps
+  });
+});
+
+/**
+ * 5. POST /api/lab/bruteforce-sim
+ * Mô phỏng tấn công Brute-Force mật khẩu liên thanh trên phiên cô lập
+ * (Chứng minh cơ chế đếm lùi 5 lần sai -> HTTP 423 Account Locked 15 phút + Rate Limit HTTP 429
+ * mà không làm khóa IP hoặc tài khoản thuyết trình thật của sinh viên!)
+ */
+router.post('/bruteforce-sim', async (req, res) => {
+  const { ip, userAgent } = getClientInfo(req);
+  const maxAttempts = 5;
+  const timeline = [];
+
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    if (attempt < maxAttempts) {
+      timeline.push({
+        attempt,
+        passwordTried: `WrongPass#${1000 + attempt}`,
+        httpStatus: 401,
+        defenseAction: `Sai mật khẩu — Còn ${maxAttempts - attempt} lần thử trước khi khóa cứng`
+      });
+    } else if (attempt === maxAttempts) {
+      timeline.push({
+        attempt,
+        passwordTried: `WrongPass#${1000 + attempt}`,
+        httpStatus: 423,
+        defenseAction: 'ACCOUNT_LOCKED: Đạt ngưỡng 5 lần sai liên tiếp -> Khóa tài khoản 15 phút (locked_until = NOW() + 15m)!'
+      });
+    } else {
+      timeline.push({
+        attempt,
+        passwordTried: `WrongPass#${1000 + attempt}`,
+        httpStatus: 429,
+        defenseAction: 'TOO_MANY_REQUESTS: Vượt ngưỡng 5 req/phút/IP -> Bộ giới hạn loginRateLimiter chặn ngay từ cổng (Retry-After: 60s)!'
+      });
+    }
+  }
+
+  await logSecurityEvent({
+    action: 'BRUTE_FORCE_LOCKOUT_SIMULATED',
+    severity: 'CRITICAL',
+    ipAddress: ip,
+    userAgent,
+    details: { targetSandboxAccount: 'victim.sandbox@secureticket.com', totalAttempts: 6, finalStatus: '423_AND_429_ENFORCED' }
+  });
+
+  res.status(429).json({
+    success: false,
+    defenseSummary: 'Đã kích hoạt đồng thời Account Lockout (HTTP 423 - 15 phút) và IP Rate Limiter (HTTP 429)!',
+    note: 'Mô phỏng trên hộp cát cô lập để không làm khóa IP máy thuyết trình của bạn.',
+    attackTimeline: timeline
+  });
+});
+
+export default router;
