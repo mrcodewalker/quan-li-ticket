@@ -214,9 +214,9 @@ data class ZoneTierInfo(
     @SerializedName("multiplier") val multiplier: Double = 1.0,
     @SerializedName("price") val price: Double,
     @SerializedName("perks") val perks: String = "",
-    @SerializedName("totalSeats") val totalSeats: Int = 40,
+    @SerializedName("totalSeats") val totalSeats: Int? = null,
     @SerializedName("availableSeats") val availableSeats: Int = 40,
-    @SerializedName("seatNumbers") val seatNumbers: List<String> = emptyList()
+    @SerializedName("seatNumbers") val seatNumbers: List<String>? = null
 )
 
 data class BookingContextData(

@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,8 +59,28 @@ import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.roundToInt
 
+private val fallbackSeatCounts = mapOf(
+    "STAGE-V" to 40,
+    "VIP-A" to 48,
+    "VIP-B" to 48,
+    "PLATINUM" to 96,
+    "FANZONE" to 64,
+    "PREM-S" to 120
+)
+
+private fun numberedSeats(count: Int): List<String> = List(count) { (it + 10).toString() }
+
+private fun ZoneTierInfo.catalogueSeats(): List<String> {
+    val suppliedNumbers = seatNumbers.orEmpty().filterNotNull().filter(String::isNotBlank).distinct()
+    return when {
+        suppliedNumbers.isNotEmpty() -> suppliedNumbers
+        totalSeats != null && totalSeats >= 0 -> numberedSeats(totalSeats)
+        seatNumbers?.isEmpty() == true -> emptyList()
+        else -> numberedSeats(fallbackSeatCounts[code] ?: 0)
+    }
+}
+
 private fun buildFallbackZones(basePrice: Double): List<ZoneTierInfo> {
-    val seatNums = (10..49).map { it.toString() }
     val specs = listOf(
         Triple("STAGE-V", "Stage View 360°", 1.5),
         Triple("VIP-A", "VIP Khu A", 1.4),
@@ -70,6 +91,7 @@ private fun buildFallbackZones(basePrice: Double): List<ZoneTierInfo> {
     )
     return specs.map { (code, name, mult) ->
         val computed = ((basePrice * mult) / 100.0).roundToInt() * 100.0
+        val seatNums = numberedSeats(fallbackSeatCounts.getValue(code))
         ZoneTierInfo(
             code = code,
             name = name,
@@ -83,6 +105,8 @@ private fun buildFallbackZones(basePrice: Double): List<ZoneTierInfo> {
     }
 }
 
+private data class QueuedBooking(val queue: QueueData, val zoneCode: String, val seatNumber: String)
+
 @Composable
 fun EventBookingScreen(
     event: Event,
@@ -92,27 +116,46 @@ fun EventBookingScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var bookingContext by remember { mutableStateOf<BookingContextData?>(null) }
+    var bookingContext by remember(event.id) { mutableStateOf<BookingContextData?>(null) }
     var isLoadingContext by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
     var errorBanner by remember { mutableStateOf<String?>(null) }
 
-    val zones = remember(bookingContext, event.ticketPrice) {
-        bookingContext?.zones?.takeIf { it.isNotEmpty() } ?: buildFallbackZones(event.ticketPrice)
-    }
-    var selectedZoneCode by remember { mutableStateOf("VIP-A") }
-    val activeZone = remember(zones, selectedZoneCode) {
-        zones.firstOrNull { it.code == selectedZoneCode } ?: zones.first()
+    val soldSet by remember(event.id) { derivedStateOf { bookingContext?.soldSeats.orEmpty().toSet() } }
+    val heldSet by remember(event.id) { derivedStateOf { bookingContext?.heldSeats.orEmpty().toSet() } }
+
+    fun isAvailable(zoneCode: String, seatNumber: String): Boolean {
+        val key = "$zoneCode$seatNumber"
+        return key !in soldSet && key !in heldSet
     }
 
-    val soldSet = remember(bookingContext) { bookingContext?.soldSeats?.toSet() ?: emptySet() }
-    val heldSet = remember(bookingContext) { bookingContext?.heldSeats?.toSet() ?: emptySet() }
+    val zones by remember(event.id, event.ticketPrice) {
+        derivedStateOf {
+            bookingContext?.zones.orEmpty().ifEmpty { buildFallbackZones(event.ticketPrice) }.map { zone ->
+                val seats = zone.catalogueSeats()
+                zone.copy(
+                    seatNumbers = seats,
+                    totalSeats = seats.size,
+                    availableSeats = seats.count { isAvailable(zone.code, it) }
+                )
+            }
+        }
+    }
 
-    var selectedSeat by remember { mutableStateOf<String?>(null) }
-    var waitingQueueData by remember { mutableStateOf<QueueData?>(null) }
+    var selectedZoneCode by remember(event.id) { mutableStateOf("VIP-A") }
+    var requestedSeat by remember(event.id) { mutableStateOf<String?>(null) }
+    var queuedBooking by remember(event.id) { mutableStateOf<QueuedBooking?>(null) }
+
+    val activeZone = zones.firstOrNull { it.code == selectedZoneCode } ?: zones.first()
+    val activeSeats = activeZone.seatNumbers.orEmpty()
+    val selectedSeat = requestedSeat?.takeIf { it in activeSeats && isAvailable(activeZone.code, it) }
+        ?: activeSeats.firstOrNull { isAvailable(activeZone.code, it) }
+    if (requestedSeat != selectedSeat) {
+        SideEffect { requestedSeat = selectedSeat }
+    }
     val arenaSeats = remember(zones, soldSet, heldSet, activeZone.code, selectedSeat) {
         zones.flatMap { zone ->
-            zone.seatNumbers.ifEmpty { (10..49).map(Int::toString) }.map { seatNumber ->
+            zone.seatNumbers.orEmpty().map { seatNumber ->
                 val seatKey = "${zone.code}$seatNumber"
                 val status = when {
                     seatKey in soldSet -> StadiumSeatStatus.SOLD
@@ -125,14 +168,17 @@ fun EventBookingScreen(
         }
     }
 
-    // Auto-select first available seat whenever zone or occupancy changes
-    LaunchedEffect(activeZone.code, soldSet, heldSet) {
-        val currentKey = selectedSeat?.let { "${activeZone.code}$it" }
-        if (selectedSeat == null || currentKey in soldSet || currentKey in heldSet) {
-            val seats = activeZone.seatNumbers.ifEmpty { (10..49).map { it.toString() } }
-            selectedSeat = seats.firstOrNull { s ->
-                val k = "${activeZone.code}$s"
-                k !in soldSet && k !in heldSet
+    fun selectSeat(zoneCode: String, seatNumber: String) {
+        val zone = zones.firstOrNull { it.code == zoneCode } ?: return
+        if (seatNumber !in zone.seatNumbers.orEmpty()) return
+        selectedZoneCode = zoneCode
+        val key = "$zoneCode$seatNumber"
+        when (key) {
+            in soldSet -> Toast.makeText(context, "Ghế $zoneCode · $seatNumber đã được đặt.", Toast.LENGTH_SHORT).show()
+            in heldSet -> Toast.makeText(context, "Ghế $zoneCode · $seatNumber đang được giữ.", Toast.LENGTH_SHORT).show()
+            else -> {
+                requestedSeat = seatNumber
+                errorBanner = null
             }
         }
     }
@@ -157,12 +203,7 @@ fun EventBookingScreen(
         loadContext()
     }
 
-    fun submitBookingOrder(passToken: String?) {
-        val seat = selectedSeat
-        if (seat == null) {
-            Toast.makeText(context, "Khu vực này đã hết ghế trống, vui lòng chọn khu khác.", Toast.LENGTH_SHORT).show()
-            return
-        }
+    fun submitBookingOrder(passToken: String?, zoneCode: String, seatNumber: String) {
         isSubmitting = true
         errorBanner = null
         scope.launch {
@@ -173,6 +214,11 @@ fun EventBookingScreen(
                 val deviceSig = withContext(Dispatchers.Default) {
                     KeystoreManager.signBuyPayload(event.id, clientNonce, timestamp)
                 }
+                val zone = zones.firstOrNull { it.code == zoneCode }
+                if (seatNumber !in zone?.seatNumbers.orEmpty() || !isAvailable(zoneCode, seatNumber)) {
+                    errorBanner = "Ghế $zoneCode · $seatNumber không còn trống. Vui lòng chọn lại."
+                    return@launch
+                }
                 val res = ApiClient.getService(context).createPaymentOrder(
                     CreateOrderRequest(
                         eventId = event.id,
@@ -180,8 +226,8 @@ fun EventBookingScreen(
                         clientNonce = clientNonce,
                         timestamp = timestamp,
                         deviceSignature = deviceSig,
-                        seatZone = activeZone.code,
-                        seatNumber = seat
+                        seatZone = zoneCode,
+                        seatNumber = seatNumber
                     )
                 )
                 if (res.isSuccessful && res.body()?.success == true && res.body()?.data != null) {
@@ -208,23 +254,23 @@ fun EventBookingScreen(
     }
 
     // Poll FIFO queue if user is placed in waiting room
-    LaunchedEffect(waitingQueueData?.queueId) {
-        val qId = waitingQueueData?.queueId ?: return@LaunchedEffect
+    LaunchedEffect(queuedBooking?.queue?.queueId) {
+        val booking = queuedBooking ?: return@LaunchedEffect
         val api = ApiClient.getService(context)
-        while (isActive && waitingQueueData != null) {
+        while (isActive && queuedBooking != null) {
             delay(2500L)
             try {
-                val res = api.getQueueStatus(qId)
+                val res = api.getQueueStatus(booking.queue.queueId)
                 if (res.isSuccessful && res.body()?.success == true && res.body()?.data != null) {
                     val updated = res.body()!!.data!!
                     if (updated.status == "ACTIVE" && !updated.passToken.isNullOrBlank()) {
-                        waitingQueueData = null
-                        submitBookingOrder(updated.passToken)
+                        queuedBooking = null
+                        submitBookingOrder(updated.passToken, booking.zoneCode, booking.seatNumber)
                         break
                     } else if (updated.status == "WAITING") {
-                        waitingQueueData = updated
+                        queuedBooking = booking.copy(queue = updated)
                     } else {
-                        waitingQueueData = null
+                        queuedBooking = null
                         break
                     }
                 }
@@ -384,7 +430,7 @@ fun EventBookingScreen(
                     GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Mô phỏng sân 360°",
+                                text = "Sân khấu 360°",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = TextDark
@@ -393,30 +439,11 @@ fun EventBookingScreen(
                             Stadium3DView(
                                 selectedZoneCode = activeZone.code,
                                 seats = arenaSeats,
-                                onSeatTap = { zoneCode, seatNumber, status ->
-                                    selectedZoneCode = zoneCode
-                                    when (status) {
-                                        StadiumSeatStatus.AVAILABLE,
-                                        StadiumSeatStatus.SELECTED -> {
-                                            selectedSeat = seatNumber
-                                            errorBanner = null
-                                        }
-                                        StadiumSeatStatus.HELD -> Toast.makeText(
-                                            context,
-                                            "Ghế $zoneCode · $seatNumber đang được giữ.",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        StadiumSeatStatus.SOLD -> Toast.makeText(
-                                            context,
-                                            "Ghế $zoneCode · $seatNumber đã được đặt.",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                height = 230.dp
+                                onSeatTap = { zoneCode, seatNumber, _ -> selectSeat(zoneCode, seatNumber) },
+                                height = 270.dp
                             )
                             Text(
-                                text = "Kéo để xoay · Chụm để thu phóng · Chạm ghế để chọn",
+                                text = "Kéo ngang để xoay · Chụm để thu phóng · Chạm ghế để chọn",
                                 fontSize = 10.sp,
                                 color = TextMuted,
                                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -433,12 +460,14 @@ fun EventBookingScreen(
                             }
 
                             // Row 1: STAGE-V
-                            ArenaZoneBlock(
-                                zone = zones.firstOrNull { it.code == "STAGE-V" } ?: activeZone,
-                                isSelected = activeZone.code == "STAGE-V",
-                                onClick = { selectedZoneCode = "STAGE-V" },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            zones.firstOrNull { it.code == "STAGE-V" }?.let { z ->
+                                ArenaZoneBlock(
+                                    zone = z,
+                                    isSelected = activeZone.code == z.code,
+                                    onClick = { selectedZoneCode = z.code },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
 
                             // Row 2: VIP-A & VIP-B
                             Row(
@@ -498,7 +527,7 @@ fun EventBookingScreen(
                         }
                     }
 
-                    // 4. Interactive Seat Grid Picker (40 seats: 10..49)
+                    // 4. Interactive Seat Grid Picker
                     GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
@@ -544,60 +573,10 @@ fun EventBookingScreen(
                                 SeatLegendChip("Đã bán", Color(0xFFFEE2E2), Color(0xFFFCA5A5), Color(0xFF991B1B))
                             }
 
-                            val seats = activeZone.seatNumbers.ifEmpty { (10..49).map { it.toString() } }
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                seats.chunked(8).forEach { rowSeats ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        rowSeats.forEach { seatNum ->
-                                            val key = "${activeZone.code}$seatNum"
-                                            val isSold = key in soldSet
-                                            val isHeld = key in heldSet
-                                            val isSelected = selectedSeat == seatNum && !isSold && !isHeld
-                                            val bg = when {
-                                                isSelected -> PrimaryBlue
-                                                isSold -> Color(0xFFFEE2E2)
-                                                isHeld -> WarningBg
-                                                else -> Color(0xFFDCFCE7)
-                                            }
-                                            val border = when {
-                                                isSelected -> PrimaryBlue
-                                                isSold -> Color(0xFFFCA5A5)
-                                                isHeld -> WarningBorder
-                                                else -> Color(0xFF86EFAC)
-                                            }
-                                            val fg = when {
-                                                isSelected -> Color.White
-                                                isSold -> Color(0xFF991B1B)
-                                                isHeld -> WarningFg
-                                                else -> Color(0xFF166534)
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(32.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(bg)
-                                                    .border(1.dp, border, RoundedCornerShape(8.dp))
-                                                    .clickable(enabled = !isSold && !isHeld) {
-                                                        selectedSeat = seatNum
-                                                        errorBanner = null
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = seatNum,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
-                                                    color = fg
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            BookingSeatGrid(
+                                seats = arenaSeats.filter { it.zoneCode == activeZone.code },
+                                onSeatClick = { seat -> selectSeat(seat.zoneCode, seat.number) }
+                            )
                         }
                     }
 
@@ -653,6 +632,8 @@ fun EventBookingScreen(
 
                     Button(
                         onClick = {
+                            val zoneCode = activeZone.code
+                            val seatNumber = selectedSeat ?: return@Button
                             if (quotaReached) {
                                 errorBanner = "Bạn đã đạt hạn mức tối đa $maxQuota vé cho sự kiện này."
                                 return@Button
@@ -666,13 +647,13 @@ fun EventBookingScreen(
                                     if (qRes.isSuccessful && qRes.body()?.success == true && qRes.body()?.data != null) {
                                         val qData = qRes.body()!!.data!!
                                         if (qData.status == "ACTIVE") {
-                                            submitBookingOrder(qData.passToken)
+                                            submitBookingOrder(qData.passToken, zoneCode, seatNumber)
                                         } else {
                                             isSubmitting = false
-                                            waitingQueueData = qData
+                                            queuedBooking = QueuedBooking(qData, zoneCode, seatNumber)
                                         }
                                     } else {
-                                        submitBookingOrder(null)
+                                        submitBookingOrder(null, zoneCode, seatNumber)
                                     }
                                 } catch (e: Exception) {
                                     if (e is kotlinx.coroutines.CancellationException) throw e
@@ -703,7 +684,8 @@ fun EventBookingScreen(
         }
     }
 
-    waitingQueueData?.let { q ->
+    queuedBooking?.let { booking ->
+        val q = booking.queue
         AlertDialog(
             onDismissRequest = {},
             containerColor = Color.White,
@@ -717,7 +699,7 @@ fun EventBookingScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Hệ thống đang giữ chỗ công bằng theo thứ tự FIFO và sẽ tự động khóa ghế ${activeZone.code} · $selectedSeat ngay khi đến lượt.",
+                        "Hệ thống đang giữ chỗ công bằng theo thứ tự FIFO và sẽ tự động khóa ghế ${booking.zoneCode} · ${booking.seatNumber} ngay khi đến lượt.",
                         fontSize = 12.sp, color = TextMuted
                     )
                     Surface(shape = RoundedCornerShape(14.dp), color = InfoBg, modifier = Modifier.fillMaxWidth()) {
@@ -733,7 +715,7 @@ fun EventBookingScreen(
                 OutlinedButton(
                     onClick = {
                         val idToLeave = q.queueId
-                        waitingQueueData = null
+                        queuedBooking = null
                         scope.launch {
                             try { ApiClient.getService(context).leaveQueue(LeaveQueueRequest(idToLeave)) } catch (_: Exception) {}
                         }
@@ -744,6 +726,51 @@ fun EventBookingScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun BookingSeatGrid(seats: List<StadiumSeat>, onSeatClick: (StadiumSeat) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 5.dp
+        val minSeatWidth = 32.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val columns = ((maxWidth + gap) / (minSeatWidth + gap)).toInt().coerceIn(1, 8)
+        val shape = RoundedCornerShape(8.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            seats.chunked(columns).forEach { rowSeats ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    rowSeats.forEach { seat ->
+                        val (bg, border, fg) = when (seat.status) {
+                            StadiumSeatStatus.SELECTED -> Triple(PrimaryBlue, PrimaryBlue, Color.White)
+                            StadiumSeatStatus.SOLD -> Triple(Color(0xFFFEE2E2), Color(0xFFFCA5A5), Color(0xFF991B1B))
+                            StadiumSeatStatus.HELD -> Triple(WarningBg, WarningBorder, WarningFg)
+                            StadiumSeatStatus.AVAILABLE -> Triple(Color(0xFFDCFCE7), Color(0xFF86EFAC), Color(0xFF166534))
+                        }
+                        val enabled = seat.status == StadiumSeatStatus.AVAILABLE || seat.status == StadiumSeatStatus.SELECTED
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 34.dp)
+                                .clip(shape)
+                                .background(bg)
+                                .border(1.dp, border, shape)
+                                .clickable(enabled = enabled) { onSeatClick(seat) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = seat.number,
+                                fontSize = 11.sp,
+                                fontWeight = if (seat.status == StadiumSeatStatus.SELECTED) FontWeight.ExtraBold else FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = fg
+                            )
+                        }
+                    }
+                    repeat(columns - rowSeats.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
     }
 }
 

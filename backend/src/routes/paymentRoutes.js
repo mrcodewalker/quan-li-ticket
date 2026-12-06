@@ -15,9 +15,9 @@ import { logSecurityEvent } from '../services/auditService.js';
 import { generateVietQrEmvco } from '../services/vietqrService.js';
 import {
   MAX_ACTIVE_TICKETS_PER_EVENT,
-  SEAT_NUMBERS,
   getZoneTier,
-  computeTierPrice
+  computeTierPrice,
+  parseTicketSeat
 } from '../config/ticketTiers.js';
 
 const router = express.Router();
@@ -276,10 +276,14 @@ router.post('/create-vietqr', authenticateToken, async (req, res) => {
     }
 
     // Xác định & khóa ghế (seatZone + seatNumber)
+    const { seatNumbers } = tier;
     let chosenSeat = seatNumber ? String(seatNumber).trim() : null;
-    if (chosenSeat && !SEAT_NUMBERS.includes(chosenSeat)) {
+    if (chosenSeat && !seatNumbers.includes(chosenSeat)) {
       await conn.rollback();
-      return res.status(400).json({ success: false, error: `Số ghế '${chosenSeat}' không hợp lệ (10–49).` });
+      return res.status(400).json({
+        success: false,
+        error: `Số ghế '${chosenSeat}' không hợp lệ (${seatNumbers[0]}–${seatNumbers.at(-1)}).`
+      });
     }
 
     if (chosenSeat) {
@@ -310,11 +314,13 @@ router.post('/create-vietqr', authenticateToken, async (req, res) => {
         [eventId, tier.code]
       );
       const takenSet = new Set(heldRows.map(r => String(r.seat_number)));
-      for (const r of soldRows) {
-        const m = String(r.ticket_code).slice(tier.code.length).match(/^(\d{2})-/);
-        if (m) takenSet.add(m[1]);
+      for (const row of soldRows) {
+        const soldSeat = parseTicketSeat(row.ticket_code);
+        if (soldSeat.seatZone === tier.code) {
+          takenSet.add(soldSeat.seatNumber);
+        }
       }
-      chosenSeat = SEAT_NUMBERS.find(s => !takenSet.has(s));
+      chosenSeat = seatNumbers.find(seat => !takenSet.has(seat));
       if (!chosenSeat) {
         await conn.rollback();
         return res.status(409).json({

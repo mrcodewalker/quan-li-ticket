@@ -6,7 +6,6 @@ import { authenticateToken, authorizeRoles, getClientInfo } from '../middlewares
 import { logSecurityEvent } from '../services/auditService.js';
 import {
   ZONE_TIERS,
-  SEAT_NUMBERS,
   MAX_ACTIVE_TICKETS_PER_EVENT,
   computeTierPrice,
   parseTicketSeat
@@ -248,8 +247,9 @@ router.get('/:id/booking-context', async (req, res) => {
     }
 
     const zones = ZONE_TIERS.map(tier => {
+      const { seatNumbers } = tier;
       let takenInZone = 0;
-      for (const seat of SEAT_NUMBERS) {
+      for (const seat of seatNumbers) {
         const key = `${tier.code}${seat}`;
         if (soldSet.has(key) || heldSet.has(key)) {
           takenInZone++;
@@ -261,9 +261,9 @@ router.get('/:id/booking-context', async (req, res) => {
         multiplier: tier.multiplier,
         price: computeTierPrice(event.ticket_price, tier.multiplier),
         perks: tier.perks,
-        totalSeats: SEAT_NUMBERS.length,
-        availableSeats: Math.max(0, SEAT_NUMBERS.length - takenInZone),
-        seatNumbers: SEAT_NUMBERS
+        totalSeats: seatNumbers.length,
+        availableSeats: Math.max(0, seatNumbers.length - takenInZone),
+        seatNumbers
       };
     });
 
