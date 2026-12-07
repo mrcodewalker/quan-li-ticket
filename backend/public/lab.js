@@ -2375,6 +2375,251 @@ document.getElementById('btnCopyExpiredQr').addEventListener('click', (e) => {
   });
 });
 
+// ==================== 3B. STAFF QR IMAGE PASTE (CTRL+V) & UPLOAD SCANNER ====================
+
+const staffQrDropZone = document.getElementById('staffQrDropZone');
+const staffQrFileInput = document.getElementById('staffQrFileInput');
+const staffPasteResultWrap = document.getElementById('staffPasteResultWrap');
+const staffPastedPreviewImg = document.getElementById('staffPastedPreviewImg');
+const staffPasteDecodedInfo = document.getElementById('staffPasteDecodedInfo');
+const staffPasteVerdictBanner = document.getElementById('staffPasteVerdictBanner');
+let lastPastedQrString = '';
+
+async function decodeQrFromImageFile(file) {
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = dataUrl;
+  });
+
+  // Thử giải mã đa tỷ lệ kèm viền trắng Quiet Zone (giúp nhận diện cực nhạy kể cả khi cắt sát mã QR)
+  const tryDecodeAtMaxDim = (maxDim) => {
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const drawW = Math.max(1, Math.round(img.width * scale));
+    const drawH = Math.max(1, Math.round(img.height * scale));
+    const pad = 28;
+    const canvas = document.createElement('canvas');
+    canvas.width = drawW + pad * 2;
+    canvas.height = drawH + pad * 2;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, pad, pad, drawW, drawH);
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (typeof window.jsQR === 'function') {
+      const hit = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+      if (hit?.data) return hit.data;
+    }
+    return null;
+  };
+
+  let decoded = tryDecodeAtMaxDim(1400) || tryDecodeAtMaxDim(800) || tryDecodeAtMaxDim(480);
+
+  if (!decoded && 'BarcodeDetector' in window) {
+    try {
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      const barcodes = await detector.detect(img);
+      if (barcodes?.[0]?.rawValue) decoded = barcodes[0].rawValue;
+    } catch {
+      // fallback already tried
+    }
+  }
+
+  return { dataUrl, decoded };
+}
+
+async function submitDecodedQrAsStaff(qrString, previewDataUrl = null) {
+  lastPastedQrString = qrString;
+  staffPasteResultWrap.classList.remove('hidden');
+  if (previewDataUrl) staffPastedPreviewImg.src = previewDataUrl;
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(qrString);
+  } catch {
+    parsed = null;
+  }
+
+  const nowSlice = Math.floor(Date.now() / 30000);
+  const qrSlice = parsed?.ts !== undefined ? Number(parsed.ts) : null;
+  const sliceDiff = qrSlice !== null && !Number.isNaN(qrSlice) ? nowSlice - qrSlice : null;
+
+  staffPasteDecodedInfo.innerHTML = parsed
+    ? `🎫 <b>tId:</b> ${escapeHtml(String(parsed.tId || '').slice(0, 14))}… · <b>TOTP:</b> <mark class="hl-cyan">${escapeHtml(parsed.totp || '—')}</mark> · <b>Slice ảnh:</b> #${qrSlice} (Hiện tại: #${nowSlice}${sliceDiff !== null ? ` · lệch ${sliceDiff * 30}s` : ''})`
+    : `📄 Nội dung QR thô: ${escapeHtml(shortHex(qrString, 42, 16))}`;
+
+  // Đăng nhập Staff thật để quét mã QR vừa đọc từ ảnh
+  const staffLogin = await apiFetch(
+    '/api/auth/login',
+    { method: 'POST', body: JSON.stringify({ email: 'staff@secureticket.com', password: 'SecureTicket@2026' }) },
+    ''
+  );
+  const staffTok = staffLogin.data?.data?.accessToken || '';
+
+  const gateRes = await apiFetch(
+    '/api/validate/validate-qr',
+    { method: 'POST', body: JSON.stringify({ qrString }) },
+    staffTok
+  );
+
+  const ok = gateRes.status === 200 && gateRes.data?.success === true;
+  const checks = gateRes.data?.checks || {};
+  const checksText = `JSON:${(checks.json_structure || '—').toUpperCase()} · AntiReplay:${(checks.anti_replay || '—').toUpperCase()} · TOTP:${(checks.totp || '—').toUpperCase()} · ECDSA:${(checks.server_signature || '—').toUpperCase()}`;
+
+  if (ok) {
+    const vData = gateRes.data?.data || {};
+    staffPasteVerdictBanner.className = 'verdict-banner verdict-ok';
+    staffPasteVerdictBanner.textContent = `✅ STAFF CHẤP NHẬN (HTTP 200): Vé [${vData.ticketCode || ''}] hợp lệ — Mở cổng Check-in! (${checksText})`;
+  } else {
+    staffPasteVerdictBanner.className = 'verdict-banner verdict-bad';
+    staffPasteVerdictBanner.textContent = `🛡️ STAFF TỪ CHỐI (HTTP ${gateRes.status}): ${gateRes.data?.error || gateRes.data?.result || 'QR không hợp lệ'} | ${checksText}`;
+  }
+
+  trigger3DScenario({
+    title: ok
+      ? `Staff Quét Ảnh QR Thực Tế Thành Công (HTTP 200 · Vé ${gateRes.data?.data?.ticketCode || ''})`
+      : `Staff Quét Ảnh QR Đã Dán → Chặn Đứng (HTTP ${gateRes.status}: ${gateRes.data?.result || 'REJECTED'})!`,
+    badge: ok ? 'STAFF SCAN 200 OK' : `STAFF BLOCKED ${gateRes.status}`,
+    theme: ok ? 'emerald' : 'rose',
+    algo: 'jsQR Image Decode ➔ Staff /api/validate/validate-qr (TOTP 30s + ECDSA P-256 + Anti-Replay)',
+    cameraPreset: 'gate',
+    stages: [
+      {
+        shortName: '1. Giải mã ảnh QR vừa dán',
+        stepTitle: 'Chặng 1/3: 📷 Staff Nhận Diện & Tách Chuỗi JSON Mật Mã Từ Ảnh Chụp Bạn Vừa Dán',
+        routeLabel: '📸 Ảnh Chụp Màn Hình (Clipboard) ➔ 🚧 Máy Quét Staff (jsQR)',
+        from: ok ? 'phone' : 'hacker',
+        to: 'gate',
+        packetType: ok ? 'ecdsa' : 'ecdsa_forged',
+        outcome: 'travel',
+        verdictKind: ok ? 'ok' : 'warn',
+        floatingTag: parsed ? `Decoded TOTP: ${parsed.totp} (Slice #${qrSlice})` : 'Decoded Raw QR',
+        nodeBadges: { gate: '📷 jsQR Decoded Successfully' },
+        beforeHtml: `Ảnh chụp màn hình QR thật do người thuyết trình dán trực tiếp (Ctrl + V)`,
+        transformHtml: `Bộ giải mã quang học jsQR trích xuất ma trận QR thành chuỗi JSON:\n{ tId, ts, totp, sig }`,
+        afterHtml: parsed
+          ? `tId: <mark class="hl-cyan">${escapeHtml(parsed.tId || '')}</mark>\nts: <mark class="hl-gold">${escapeHtml(parsed.ts)}</mark> | totp: <mark class="hl-purple">${escapeHtml(parsed.totp || '')}</mark>`
+          : escapeHtml(qrString)
+      },
+      {
+        shortName: '2. Staff gửi cổng thẩm định',
+        stepTitle: 'Chặng 2/3: 🚧 Nhân Viên Staff (Trần Quốc Bảo) Gửi Gói Tin QR Lên Cổng Thẩm Định Backend',
+        routeLabel: '🚧 Staff Scanner ➔ 🛡️ POST /api/validate/validate-qr',
+        from: 'gate',
+        to: 'shield',
+        packetType: ok ? 'ecdsa' : 'attack',
+        outcome: ok ? 'pass' : 'block_shield',
+        verdictKind: ok ? 'ok' : 'danger',
+        floatingTag: ok ? '✅ HTTP 200: CHECK-IN APPROVED!' : `💥 HTTP ${gateRes.status}: ${gateRes.data?.result || 'DENIED'}!`,
+        nodeBadges: {
+          shield: ok ? '✅ 4/4 Tiêu Chí ĐẠT!' : `🛡️ CHẶN HTTP ${gateRes.status}!`,
+          gate: ok ? '🟢 Mở Cổng Vào Sân' : '🔴 Báo Động Đỏ!'
+        },
+        beforeHtml: `So sánh chu kỳ thời gian:\nSlice ảnh dán: #${qrSlice ?? '—'} vs Giờ Server: #${nowSlice}`,
+        transformHtml: `Kiểm tra tuần tự 4 lớp:\n1. JSON Structure: ${checks.json_structure || '—'}\n2. Anti-Replay (Status ACTIVE): ${checks.anti_replay || '—'}\n3. Dynamic TOTP 30s: ${checks.totp || '—'}\n4. Server ECDSA P-256: ${checks.server_signature || '—'}`,
+        afterHtml: ok
+          ? `<mark class="hl-emerald">HTTP 200 OK — MỞ CỔNG THÀNH CÔNG</mark>\nVé: ${escapeHtml(gateRes.data?.data?.ticketCode || '')} · Chủ vé: ${escapeHtml(gateRes.data?.data?.ownerName || '')}`
+          : `<mark class="hl-rose">HTTP ${gateRes.status} — TỪ CHỐI VÀO CỔNG</mark>\n${escapeHtml(gateRes.data?.error || '')}`
+      }
+    ]
+  });
+
+  pushLog({
+    category: 'AUTH',
+    kind: ok ? 'success' : 'defense',
+    isDefenseBlocked: !ok,
+    title: ok
+      ? `Staff Quét Ảnh QR Bạn Vừa Dán: Hợp lệ & Check-in Thành công (HTTP 200)`
+      : `Staff Quét Ảnh QR Bạn Vừa Dán: Bị Chặn Đứng (HTTP ${gateRes.status})!`,
+    explain: ok
+      ? 'Ảnh QR vẫn nằm trong khung hiệu lực 30 giây, vé đang ACTIVE và chữ ký ECDSA P-256 hợp lệ -> Mở cổng!'
+      : 'Ảnh QR đã quá hạn khung 30 giây, vé đã quét trước đó (Replay 409) hoặc mã QR không hợp lệ -> Cổng Staff từ chối ngay lập tức!',
+    endpoint: 'POST /api/validate/validate-qr [Pasted QR Image]',
+    status: gateRes.status,
+    latencyMs: gateRes.latencyMs,
+    payload: { decodedQr: parsed || qrString, staffGateResponse: gateRes.data }
+  });
+}
+
+async function handleQrImageFile(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  staffPasteResultWrap.classList.remove('hidden');
+  staffPasteVerdictBanner.className = 'verdict-banner verdict-ok';
+  staffPasteVerdictBanner.textContent = '⏳ Staff đang nhận diện mã QR từ ảnh vừa dán...';
+
+  try {
+    const { dataUrl, decoded } = await decodeQrFromImageFile(file);
+    staffPastedPreviewImg.src = dataUrl;
+    if (!decoded) {
+      staffPasteDecodedInfo.textContent = 'Không tìm thấy ma trận QR rõ nét trong ảnh vừa dán.';
+      staffPasteVerdictBanner.className = 'verdict-banner verdict-bad';
+      staffPasteVerdictBanner.textContent = '⚠️ Không đọc được mã QR trong ảnh! Hãy chụp rõ vùng mã QR đen-trắng (Win+Shift+S) rồi dán lại Ctrl+V.';
+      return;
+    }
+    await submitDecodedQrAsStaff(decoded, dataUrl);
+  } catch (err) {
+    staffPasteVerdictBanner.className = 'verdict-banner verdict-bad';
+    staffPasteVerdictBanner.textContent = `⚠️ Lỗi đọc ảnh: ${err.message}`;
+  }
+}
+
+document.getElementById('btnPickQrImage').addEventListener('click', () => staffQrFileInput.click());
+staffQrDropZone.addEventListener('click', () => staffQrDropZone.focus());
+staffQrFileInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (file) handleQrImageFile(file);
+  e.target.value = '';
+});
+
+staffQrDropZone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  staffQrDropZone.style.borderColor = '#10b981';
+  staffQrDropZone.style.background = 'rgba(16,185,129,0.12)';
+});
+staffQrDropZone.addEventListener('dragleave', () => {
+  staffQrDropZone.style.borderColor = 'rgba(34,211,238,0.55)';
+  staffQrDropZone.style.background = 'rgba(8,20,42,0.75)';
+});
+staffQrDropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  staffQrDropZone.style.borderColor = 'rgba(34,211,238,0.55)';
+  staffQrDropZone.style.background = 'rgba(8,20,42,0.75)';
+  const file = e.dataTransfer?.files?.[0];
+  if (file) handleQrImageFile(file);
+});
+
+// Lắng nghe Ctrl + V toàn trang: hễ Clipboard có ảnh chụp màn hình là Staff tự đọc QR & quét luôn!
+window.addEventListener('paste', (e) => {
+  const items = e.clipboardData?.items || [];
+  for (const item of items) {
+    if (item.type && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) {
+        e.preventDefault();
+        handleQrImageFile(file);
+        return;
+      }
+    }
+  }
+});
+
+document.getElementById('btnRescanPastedQr').addEventListener('click', () => {
+  if (lastPastedQrString) submitDecodedQrAsStaff(lastPastedQrString, null);
+});
+
+document.getElementById('btnClearPastedQr').addEventListener('click', () => {
+  lastPastedQrString = '';
+  staffPasteResultWrap.classList.add('hidden');
+});
+
 document.getElementById('btnAtkForgedQr').addEventListener('click', async () => {
   const staffLogin = await apiFetch(
     '/api/auth/login',

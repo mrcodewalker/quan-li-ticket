@@ -100,6 +100,12 @@ app.get('/vendor/three.module.min.js', (req, res) => {
   res.sendFile(path.resolve(__dirname, '../public/vendor/three.module.min.js'));
 });
 
+app.get('/vendor/jsQR.js', (req, res) => {
+  res.type('application/javascript');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(path.resolve(__dirname, '../public/vendor/jsQR.js'));
+});
+
 // Health check endpoint
 app.get('/health', (req, res) => {
   res.json({

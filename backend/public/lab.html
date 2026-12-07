@@ -1079,8 +1079,33 @@
           <button id="btnRotateToken" class="btn btn-secondary">🔄 Xoay vòng Token Hợp lệ (RT1 → RT2)</button>
         </div>
 
+        <!-- 3B: Staff Real QR Screenshot Paste / Upload Scanner -->
+        <div class="workbench" style="border-color:rgba(34,211,238,0.42);">
+          <div class="wb-title">
+            <span>📷 3B. Cổng Soát Vé Staff: Dán Ảnh Chụp Mã QR (Ctrl + V) / Kéo Thả / Tải Ảnh Lên</span>
+            <button id="btnPickQrImage" class="btn btn-cyan" style="padding:4px 9px; font-size:10px;">📁 Chọn File Ảnh</button>
+          </div>
+          <input id="staffQrFileInput" type="file" accept="image/*" class="hidden" />
+          <div id="staffQrDropZone" tabindex="0" style="border:1.5px dashed rgba(34,211,238,0.55); border-radius:10px; padding:12px; text-align:center; background:rgba(8,20,42,0.75); cursor:pointer; transition:all 0.15s;">
+            <div style="font-size:12px; font-weight:800; color:#e2e8f0;">📋 Chụp ảnh QR (Win+Shift+S) rồi bấm <code style="color:#67e8f9;">Ctrl + V</code> ngay tại đây để Staff quét thật!</div>
+            <div style="font-size:10.5px; color:#94a3b8; margin-top:3px;">Hỗ trợ dán trực tiếp từ Clipboard, kéo thả ảnh PNG/JPG hoặc bấm nút Chọn File Ảnh · Giải mã bằng jsQR nội bộ &amp; gọi thẳng API Staff</div>
+          </div>
+
+          <div id="staffPasteResultWrap" class="hidden" style="display:flex; gap:10px; align-items:flex-start; flex-wrap:wrap; background:#071022; border:1px solid var(--border); border-radius:9px; padding:9px;">
+            <img id="staffPastedPreviewImg" alt="Ảnh QR đã dán" style="width:92px; height:92px; object-fit:contain; background:#fff; border-radius:8px; border:1px solid var(--border-bright); flex-shrink:0;" />
+            <div style="flex:1; min-width:210px; display:flex; flex-direction:column; gap:5px;">
+              <div id="staffPasteDecodedInfo" style="font-family:Consolas,monospace; font-size:10.5px; color:#cbd5e1; word-break:break-all;"></div>
+              <div id="staffPasteVerdictBanner" class="verdict-banner verdict-ok"></div>
+              <div class="btn-row">
+                <button id="btnRescanPastedQr" class="btn btn-amber" style="padding:5px 10px; font-size:10.5px;">🔁 Quét Lại Chính Ảnh Này (Test Quá Hạn / Replay)</button>
+                <button id="btnClearPastedQr" class="btn btn-secondary" style="padding:5px 9px; font-size:10.5px;">Xóa ảnh</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="btn-row">
-          <button id="btnAtkExpiredScreenshotQr" class="btn btn-danger">📸 Khách Đưa Ảnh Chụp QR Cũ (2 Phút Trước) Cho Staff Quét (Chặn 400)</button>
+          <button id="btnAtkExpiredScreenshotQr" class="btn btn-danger">📸 Mô phỏng Nhanh: Ảnh QR Cũ (2 Phút Trước) Cho Staff Quét (Chặn 400)</button>
           <button id="btnLiveDoubleScanDemo" class="btn btn-amber">🎫 Quét Vé Lần 1 (PASS) → Lần 2 (Chặn Replay 409)</button>
         </div>
 
@@ -1307,6 +1332,7 @@
 
   </main>
 
+  <script src="/vendor/jsQR.js"></script>
   <script type="module" src="/lab-3d.js"></script>
   <script type="module" src="/lab.js"></script>
 </body>
