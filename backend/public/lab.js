@@ -2238,6 +2238,143 @@ async function runReplayNonceAttack() {
 
 document.getElementById('btnAtkReplayNonce').addEventListener('click', runReplayNonceAttack);
 
+// Kịch bản thực tế: Khách chụp lại ảnh mã QR thật 2 phút trước rồi đem tới cổng đưa cho Staff quét!
+async function runExpiredScreenshotQrToStaffAttack() {
+  const prep = await apiFetch('/api/lab/expired-screenshot-qr', { method: 'POST', body: '{}' }, '');
+  if (prep.status !== 200 || !prep.data?.data) {
+    pushLog({
+      category: 'AUTH',
+      kind: 'warn',
+      title: 'Không tìm thấy vé ACTIVE để chụp thử mã QR',
+      explain: prep.data?.error || 'Hãy đảm bảo tài khoản khách có ít nhất 1 vé ACTIVE.',
+      endpoint: 'POST /api/lab/expired-screenshot-qr',
+      status: prep.status,
+      latencyMs: prep.latencyMs,
+      payload: prep.data
+    });
+    return;
+  }
+
+  const info = prep.data.data;
+
+  // Hiển thị chuỗi QR ảnh cũ lên hộp bằng chứng để sinh viên có thể Copy dán thẳng vào màn hình Scanner của Staff trên App Android!
+  const proofBox = document.getElementById('expiredQrProofBox');
+  const payloadInput = document.getElementById('expiredQrPayloadInput');
+  if (proofBox && payloadInput) {
+    proofBox.classList.remove('hidden');
+    payloadInput.value = info.expiredQrString;
+  }
+
+  // Đăng nhập vai trò Nhân viên soát vé thật (STAFF - Trần Quốc Bảo) để quét bức ảnh QR cũ này tại cổng
+  const staffLogin = await apiFetch(
+    '/api/auth/login',
+    { method: 'POST', body: JSON.stringify({ email: 'staff@secureticket.com', password: 'SecureTicket@2026' }) },
+    ''
+  );
+  const staffTok = staffLogin.data?.data?.accessToken || '';
+
+  const gateScan = await apiFetch(
+    '/api/validate/validate-qr',
+    { method: 'POST', body: JSON.stringify({ qrString: info.expiredQrString }) },
+    staffTok
+  );
+
+  trigger3DScenario({
+    title: `Chặn Ảnh Chụp Mã QR Cũ (${info.photoSecondsAgo}s Trước) Đem Tới Cổng Cho Staff Quét!`,
+    badge: 'EXPIRED QR PHOTO 400',
+    theme: 'rose',
+    algo: `30s Dynamic TOTP Window Guard (|Slice_Now - Slice_Photo| = ${info.sliceDrift} > ±1)`,
+    cameraPreset: 'gate',
+    stages: [
+      {
+        shortName: '1. Chụp trộm ảnh QR thật',
+        stepTitle: `Chặng 1/3: 📸 Kẻ Gian Dùng Máy Khác Chụp Lại Ảnh Mã QR Thật Của Vé [${info.ticketCode}] Từ 2 Phút Trước`,
+        routeLabel: '📱 Màn Hình Chủ Vé (T - 120s) ➔ 🕵️ Ảnh Lưu Trong Máy Kẻ Gian',
+        from: 'phone',
+        to: 'hacker',
+        packetType: 'ecdsa',
+        outcome: 'travel',
+        verdictKind: 'warn',
+        floatingTag: `📸 Photo @ Slice #${info.photoSlice} | TOTP: ${info.photoTotp}`,
+        nodeBadges: {
+          phone: `Đang xoay mã mới #${info.currentSlice}`,
+          hacker: `📸 Giữ ảnh cũ #${info.photoSlice}`
+        },
+        beforeHtml: `Vé thật đang ACTIVE: <mark class="hl-cyan">${escapeHtml(info.ticketCode)}</mark>\nChữ ký ECDSA Server: <mark class="hl-emerald">THẬT 100%</mark>`,
+        transformHtml: `Dù Android có FLAG_SECURE chặn chụp màn hình nội bộ,\nkẻ gian dùng điện thoại thứ 2 chụp ảnh vật lý màn hình lúc chu kỳ #${info.photoSlice}.`,
+        afterHtml: `Dữ liệu nằm chết trong bức ảnh tĩnh:\nts = <mark class="hl-gold">${info.photoSlice}</mark>\ntotp = <mark class="hl-gold">${escapeHtml(info.photoTotp)}</mark>`
+      },
+      {
+        shortName: '2. Đưa ảnh cho Staff quét',
+        stepTitle: 'Chặng 2/3: 🚧 2 Phút Sau, Kẻ Gian Đem Bức Ảnh QR Cũ Tới Cổng Đưa Nhân Viên Staff Quét Trước Cả Chủ Vé!',
+        routeLabel: '🕵️ Ảnh Chụp QR Cũ ➔ 🚧 Máy Quét Của Nhân Viên Staff (Trần Quốc Bảo)',
+        from: 'hacker',
+        to: 'gate',
+        packetType: 'ecdsa_forged',
+        outcome: 'travel',
+        verdictKind: 'danger',
+        floatingTag: '🚧 Staff Quét Ảnh Cũ -> Gửi Lên Server...',
+        nodeBadges: { gate: '📷 Staff: Trần Quốc Bảo đang quét...' },
+        beforeHtml: `Chuỗi QR Staff quét được từ bức ảnh:\n<mark class="hl-purple">${escapeHtml(shortHex(info.expiredQrString, 48, 20))}</mark>`,
+        transformHtml: `Trong khi bức ảnh vẫn giữ mã cũ (${escapeHtml(info.photoTotp)}),\nApp trên máy chủ vé thật đã tự xoay vòng 4 lần sang mã mới (<mark class="hl-emerald">${escapeHtml(info.currentLiveTotp)}</mark>)!`,
+        afterHtml: `POST /api/validate/validate-qr\nStaff Operator: staff@secureticket.com [STAFF]`
+      },
+      {
+        shortName: '3. Lệch chu kỳ 30s -> CHẶN!',
+        stepTitle: `Chặng 3/3: 💥 Cổng Soát Vé Phát Hiện Mã QR Đã Quá Hạn (${info.sliceDrift} Chu Kỳ 30s) ➔ Báo Động Đỏ (HTTP 400)!`,
+        routeLabel: '🚧 Staff Scanner ➔ 🛡️ verifyDynamicQrPayload() ➔ 💥 TỪ CHỐI 400',
+        from: 'gate',
+        to: 'shield',
+        packetType: 'attack',
+        outcome: 'block_shield',
+        verdictKind: 'danger',
+        floatingTag: `💥 HTTP ${gateScan.status}: QR Code Expired!`,
+        nodeBadges: {
+          shield: '🛡️ CHẶN ẢNH CHỤP CŨ (400)!',
+          gate: '🚫 Màn hình Staff Báo Đỏ!',
+          vault: '✅ Vé gốc vẫn ACTIVE cho chủ thật'
+        },
+        beforeHtml: `Chu kỳ trong ảnh: <mark class="hl-rose">#${info.photoSlice}</mark> (${escapeHtml(info.photoTotp)})\nChu kỳ hiện tại: <mark class="hl-emerald">#${info.currentSlice}</mark> (${escapeHtml(info.currentLiveTotp)})`,
+        transformHtml: `|currentTimeSlice - clientTimeSlice| = ${info.sliceDrift} > 1 (Quá hạn cửa sổ 30s!)\nchecks: json=PASS · anti_replay=PASS · <mark class="hl-rose">totp=FAIL</mark>`,
+        afterHtml: `<mark class="hl-rose">HTTP ${gateScan.status} — ${escapeHtml(gateScan.data?.result || 'FAILED_INVALID_SIG')}</mark>\n${escapeHtml(gateScan.data?.error || '')}\n✓ Vé gốc của chủ thật vẫn giữ ACTIVE, không bị kẻ chụp lén làm mất vé!`
+      }
+    ]
+  });
+
+  pushLog({
+    category: 'AUTH',
+    kind: 'defense',
+    isDefenseBlocked: gateScan.status >= 400,
+    title: `Staff Quét Ảnh Chụp Mã QR Cũ (Chụp 2 phút trước của vé [${info.ticketCode}]) → Bị Chặn Đứng (HTTP ${gateScan.status})!`,
+    explain: `Dù bức ảnh chụp từ vé ACTIVE thật chưa ai dùng (anti_replay: pass) và có chữ ký gốc thật, nhưng sau >30s mã TOTP đã xoay sang chu kỳ #${info.currentSlice} (${info.currentLiveTotp}). Cổng Staff lập tức từ chối bức ảnh cũ (#${info.photoSlice}) với lỗi "QR Code expired" đồng thời bảo toàn vé ACTIVE cho chủ vé thật!`,
+    endpoint: 'POST /api/validate/validate-qr [Staff Scanning 2m-Old Screenshot]',
+    status: gateScan.status,
+    latencyMs: prep.latencyMs + gateScan.latencyMs,
+    payload: {
+      ticketCode: info.ticketCode,
+      photoCapturedSecondsAgo: info.photoSecondsAgo,
+      photoTimeSlice: info.photoSlice,
+      serverCurrentTimeSlice: info.currentSlice,
+      photoExpiredTotp: info.photoTotp,
+      liveExpectedTotp: info.currentLiveTotp,
+      staffGateResponse: gateScan.data
+    }
+  });
+}
+
+document.getElementById('btnAtkExpiredScreenshotQr').addEventListener('click', runExpiredScreenshotQrToStaffAttack);
+
+document.getElementById('btnCopyExpiredQr').addEventListener('click', (e) => {
+  const inp = document.getElementById('expiredQrPayloadInput');
+  if (!inp || !inp.value) return;
+  navigator.clipboard.writeText(inp.value).then(() => {
+    const btn = e.currentTarget;
+    const old = btn.textContent;
+    btn.textContent = '✓ Đã chép! Mở Staff App -> Dán mã QR';
+    setTimeout(() => { btn.textContent = old; }, 2000);
+  });
+});
+
 document.getElementById('btnAtkForgedQr').addEventListener('click', async () => {
   const staffLogin = await apiFetch(
     '/api/auth/login',
@@ -2806,7 +2943,11 @@ document.getElementById('btnRunFullDemo').addEventListener('click', async (e) =>
     await comparePiiEncryptionAndMasking();
     await sleep(2000);
 
-    // 5. NFC HCE 5-Step Wrong Device Key Blocked!
+    // 5. Expired Screenshot QR brought to Staff Scanner Blocked!
+    await runExpiredScreenshotQrToStaffAttack();
+    await sleep(2400);
+
+    // 6. NFC HCE 5-Step Wrong Device Key Blocked!
     await runNfcHandshakeSim('WRONG_DEVICE_KEY');
     await sleep(2800);
 

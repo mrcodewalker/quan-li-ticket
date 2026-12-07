@@ -1080,10 +1080,22 @@
         </div>
 
         <div class="btn-row">
+          <button id="btnAtkExpiredScreenshotQr" class="btn btn-danger">📸 Khách Đưa Ảnh Chụp QR Cũ (2 Phút Trước) Cho Staff Quét (Chặn 400)</button>
+          <button id="btnLiveDoubleScanDemo" class="btn btn-amber">🎫 Quét Vé Lần 1 (PASS) → Lần 2 (Chặn Replay 409)</button>
+        </div>
+
+        <div id="expiredQrProofBox" class="workbench hidden" style="border-color:rgba(244,63,94,0.45);">
+          <div class="wb-title" style="color:#fda4af;">
+            <span>📸 Bằng chứng Chuỗi Ảnh Chụp QR Cũ Vừa Đưa Staff Quét (Có thể Copy dán vào Máy Quét Staff trên App!)</span>
+            <button id="btnCopyExpiredQr" class="btn btn-secondary" style="padding:4px 9px; font-size:10px;">📋 Copy QR Ảnh Cũ</button>
+          </div>
+          <input id="expiredQrPayloadInput" class="mono tampered" readonly />
+        </div>
+
+        <div class="btn-row">
           <button id="btnAtkBotNoTee" class="btn btn-danger">🤖 Bot cURL Mua vé Không có Chữ ký TEE (403)</button>
           <button id="btnAtkReplayNonce" class="btn btn-danger">🔁 Phát lại Nonce Giao dịch (403)</button>
-          <button id="btnAtkForgedQr" class="btn btn-danger">🚫 Quét Mã QR Giả mạo tại Cổng (400)</button>
-          <button id="btnLiveDoubleScanDemo" class="btn btn-amber">🎫 Quét Vé Lần 1 (PASS) → Lần 2 (Chặn Replay 409)</button>
+          <button id="btnAtkForgedQr" class="btn btn-danger">🚫 Quét Mã QR Tự Chế Giả mạo tại Cổng (400)</button>
         </div>
       </div>
 

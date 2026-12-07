@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -97,6 +99,11 @@ fun TicketDetailScreen(
         null
     }
     var qrBitmap by remember(ticket.id, qrCredentials) { mutableStateOf<Bitmap?>(null) }
+    var currentTotpToken by remember(ticket.id, qrCredentials) { mutableStateOf("") }
+    var currentTimeSlice by remember(ticket.id, qrCredentials) { mutableLongStateOf(0L) }
+    var remainingSeconds by remember(ticket.id, qrCredentials) { mutableIntStateOf(CryptoHelper.QR_ROTATION_SECONDS) }
+    var remainingProgress by remember(ticket.id, qrCredentials) { mutableFloatStateOf(1f) }
+    var justRotatedFlash by remember(ticket.id, qrCredentials) { mutableStateOf(false) }
     var isNfcActive by remember { mutableStateOf(true) }
     var showTransferModal by remember(isTicketValid) { mutableStateOf(false) }
     var isQrShielded by remember { mutableStateOf(false) }
@@ -191,19 +198,39 @@ fun TicketDetailScreen(
         }
     }
 
-    // Dynamic QR & TOTP countdown loop (only regenerate QR bitmap when payload changes every 30s)
+    // Hiệu ứng nháy thông báo "Vừa đổi mã QR mới" trong 1.8 giây sau mỗi chu kỳ 30s
+    LaunchedEffect(justRotatedFlash) {
+        if (justRotatedFlash) {
+            delay(1800L)
+            justRotatedFlash = false
+        }
+    }
+
+    // Dynamic QR & TOTP 30s countdown loop (100ms smooth progress bar + regenerate QR bitmap every 30s)
     LaunchedEffect(ticket.id, qrCredentials) {
         val (seed, signature) = qrCredentials ?: return@LaunchedEffect
-        var lastQrPayload: String? = null
+        val periodMs = CryptoHelper.QR_ROTATION_SECONDS * 1000L
+        var lastSlice = -1L
 
         while (isActive) {
-            val token = CryptoHelper.generateLocalRotatingCode(ticket.id, seed).first
+            val now = System.currentTimeMillis()
+            val remainMs = periodMs - (now % periodMs)
+            remainingSeconds = ((remainMs + 999L) / 1000L).toInt().coerceIn(1, CryptoHelper.QR_ROTATION_SECONDS)
+            remainingProgress = (remainMs.toFloat() / periodMs.toFloat()).coerceIn(0f, 1f)
 
-            val timeSlice = System.currentTimeMillis() / (CryptoHelper.QR_ROTATION_SECONDS * 1000L)
-            val qrPayload = """{"tId":"${ticket.id}","ts":$timeSlice,"totp":"$token","sig":"$signature"}"""
+            val timeSlice = now / periodMs
+            if (timeSlice != lastSlice) {
+                val isRotation = lastSlice != -1L
+                lastSlice = timeSlice
 
-            if (qrPayload != lastQrPayload) {
-                lastQrPayload = qrPayload
+                val token = CryptoHelper.generateLocalRotatingCode(ticket.id, seed).first
+                currentTotpToken = token
+                currentTimeSlice = timeSlice
+                if (isRotation) {
+                    justRotatedFlash = true
+                }
+
+                val qrPayload = """{"tId":"${ticket.id}","ts":$timeSlice,"totp":"$token","sig":"$signature"}"""
                 SecurityDebugLog.crypto(
                     "ticket_qr_rotate", CryptoHelper.QR_MAC_ALGORITHM, "generated",
                     "period_seconds=${CryptoHelper.QR_ROTATION_SECONDS}"
@@ -220,7 +247,7 @@ fun TicketDetailScreen(
                 }
             }
 
-            delay(1000L)
+            delay(100L)
         }
     }
 
@@ -421,25 +448,79 @@ fun TicketDetailScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
+                                val isUrgent = remainingSeconds <= 5
+                                val isWarning = remainingSeconds in 6..10
+                                val countdownAccent by animateColorAsState(
+                                    targetValue = when {
+                                        justRotatedFlash -> AccentMint
+                                        isUrgent -> DangerFg
+                                        isWarning -> Color(0xFFD97706)
+                                        else -> PrimaryBlue
+                                    },
+                                    animationSpec = tween(250),
+                                    label = "qr_countdown_accent"
+                                )
+
                                 if (!isQrShielded) {
-                                    Text(
-                                        text = "Đưa mã QR cho nhân viên soát vé",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = TextDark
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(countdownAccent)
+                                            )
+                                            Text(
+                                                text = "Mã QR Động (Xoay vòng 30s)",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = TextDark
+                                            )
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = countdownAccent.copy(alpha = 0.12f)
+                                        ) {
+                                            Text(
+                                                text = if (justRotatedFlash) "✓ Vừa đổi mã mới" else "Đổi sau ${remainingSeconds}s",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = countdownAccent,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
                                     Spacer(modifier = Modifier.height(12.dp))
                                 }
 
-                                // Interactive QR Code Box with Anti-Pass Privacy Shield & Live Hologram
+                                // Interactive QR Code Box with Anti-Pass Privacy Shield & Live Rotation Highlight
+                                val qrBorderColor by animateColorAsState(
+                                    targetValue = when {
+                                        isQrShielded -> Color(0xFFEF4444)
+                                        justRotatedFlash -> AccentMint
+                                        isUrgent -> Color(0xFFFCA5A5)
+                                        else -> Color(0xFFE5E8EF)
+                                    },
+                                    animationSpec = tween(250),
+                                    label = "qr_border_tint"
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(216.dp)
                                         .clip(RoundedCornerShape(18.dp))
                                         .background(if (isQrShielded) Color(0xFF0F172A) else Color.White)
                                         .border(
-                                            width = 1.5.dp,
-                                            color = if (isQrShielded) Color(0xFFEF4444) else Color(0xFFE5E8EF),
+                                            width = if (justRotatedFlash) 2.2.dp else 1.5.dp,
+                                            color = qrBorderColor,
                                             shape = RoundedCornerShape(18.dp)
                                         )
                                         .padding(14.dp),
@@ -503,6 +584,152 @@ fun TicketDetailScreen(
                                             color = PrimaryBlue,
                                             modifier = Modifier.size(36.dp)
                                         )
+                                    }
+                                }
+
+                                // Thanh đếm ngược 30s Reset + Mã định danh động HMAC-TOTP trực quan
+                                if (!isQrShielded && currentTotpToken.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(13.dp))
+
+                                    // 1. Thanh tiến trình 30 giây rút dần mượt mà & tự nạp đầy khi đổi QR
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(7.dp)
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(Color(0xFFE2E8F0))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxHeight()
+                                                .fillMaxWidth(remainingProgress)
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        colors = when {
+                                                            isUrgent -> listOf(Color(0xFFEF4444), Color(0xFFF97316))
+                                                            isWarning -> listOf(Color(0xFFF59E0B), Color(0xFFEAB308))
+                                                            else -> listOf(PrimaryBlue, AccentMint)
+                                                        }
+                                                    )
+                                                )
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(10.dp))
+
+                                    // 2. Hộp hiển thị Mã Động HMAC-SHA256 TOTP nền trắng tinh tế (4 cụm OTP tự nhảy mỗi 30 giây)
+                                    val totpChunks = remember(currentTotpToken) {
+                                        currentTotpToken.uppercase().chunked(4)
+                                    }
+                                    val cardBorderColor by animateColorAsState(
+                                        targetValue = if (justRotatedFlash) AccentMint else Color(0xFFE2E8F0),
+                                        animationSpec = tween(250),
+                                        label = "totp_card_border"
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .shadow(
+                                                elevation = 4.dp,
+                                                shape = RoundedCornerShape(16.dp),
+                                                ambientColor = Color(0x140F172A),
+                                                spotColor = Color(0x140F172A)
+                                            )
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(Color.White)
+                                            .border(
+                                                width = if (justRotatedFlash) 1.5.dp else 1.dp,
+                                                color = cardBorderColor,
+                                                shape = RoundedCornerShape(16.dp)
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .background(if (justRotatedFlash) MintBg else InfoBg),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Autorenew,
+                                                        contentDescription = null,
+                                                        tint = if (justRotatedFlash) AccentMint else PrimaryBlue,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "MÃ ĐỘNG HMAC-TOTP",
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = TextDark,
+                                                    letterSpacing = 0.5.sp
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(99.dp),
+                                                color = if (justRotatedFlash) MintBg else Color(0xFFF1F5F9)
+                                            ) {
+                                                Text(
+                                                    text = if (justRotatedFlash) "✓ MÃ MỚI" else "CHU KỲ #${currentTimeSlice % 100000}",
+                                                    fontSize = 8.5.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (justRotatedFlash) MintText else TextMuted,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                                )
+                                            }
+                                        }
+
+                                        AnimatedContent(
+                                            targetState = totpChunks,
+                                            transitionSpec = {
+                                                (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 }) togetherWith
+                                                    (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 })
+                                            },
+                                            label = "totp_code_flip"
+                                        ) { chunks ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                chunks.forEach { block ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(if (justRotatedFlash) MintBg else Color(0xFFF8FAFC))
+                                                            .border(
+                                                                width = 1.dp,
+                                                                color = if (justRotatedFlash) SuccessBorder else Color(0xFFE2E8F0),
+                                                                shape = RoundedCornerShape(10.dp)
+                                                            )
+                                                            .padding(vertical = 7.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = block,
+                                                            fontSize = 13.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = if (justRotatedFlash) MintText else PrimaryNavy,
+                                                            letterSpacing = 0.6.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

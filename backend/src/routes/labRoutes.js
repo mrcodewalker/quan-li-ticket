@@ -1,5 +1,6 @@
 import express from 'express';
 import crypto from 'crypto';
+import { pool } from '../config/db.js';
 import {
   verifyServerSignature,
   verifyDeviceSignature,
@@ -298,6 +299,75 @@ router.post('/crypto-sim', (req, res) => {
   }
 
   return res.status(400).json({ success: false, error: 'Unsupported crypto-sim mode.' });
+});
+
+/**
+ * 3B. POST /api/lab/expired-screenshot-qr
+ * Tạo gói dữ liệu "Ảnh chụp màn hình mã QR thật từ 2 phút trước (4 chu kỳ 30s)" của 1 vé ACTIVE thật
+ * để gửi thực tế vào cổng Staff (/api/validate/validate-qr), chứng minh cơ chế xoay vòng 30s chặn ảnh chụp cũ
+ * mà không làm hỏng trạng thái ACTIVE của vé gốc trên điện thoại chủ vé.
+ */
+router.post('/expired-screenshot-qr', async (req, res) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT id, ticket_code, qr_secret_seed, server_signature
+       FROM tickets
+       WHERE status = 'ACTIVE' AND qr_secret_seed IS NOT NULL
+       ORDER BY issued_at DESC
+       LIMIT 1`
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: 'Không tìm thấy vé ACTIVE nào để chụp thử mã QR. Hãy đăng nhập tài khoản khách có vé ACTIVE.'
+      });
+    }
+
+    const ticket = rows[0];
+    const currentSlice = Math.floor(Date.now() / 30000);
+    const photoSecondsAgo = 120; // Ảnh chụp từ 2 phút trước (quá 4 chu kỳ 30s)
+    const photoSlice = currentSlice - 4;
+
+    // Mã TOTP này hoàn toàn là mã THẬT được băm từ qr_secret_seed thật của vé tại thời điểm 2 phút trước!
+    const photoTotp = crypto
+      .createHmac('sha256', ticket.qr_secret_seed)
+      .update(`${ticket.id}:${photoSlice}`)
+      .digest('hex')
+      .substring(0, 16);
+
+    const currentLiveTotp = crypto
+      .createHmac('sha256', ticket.qr_secret_seed)
+      .update(`${ticket.id}:${currentSlice}`)
+      .digest('hex')
+      .substring(0, 16);
+
+    const expiredQrString = JSON.stringify({
+      tId: ticket.id,
+      ts: photoSlice,
+      totp: photoTotp,
+      sig: ticket.server_signature
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        ticketId: ticket.id,
+        ticketCode: ticket.ticket_code,
+        photoSecondsAgo,
+        photoSlice,
+        currentSlice,
+        sliceDrift: currentSlice - photoSlice,
+        maxAllowedDrift: 1,
+        photoTotp,
+        currentLiveTotp,
+        expiredQrString
+      }
+    });
+  } catch (err) {
+    console.error('[Lab] expired-screenshot-qr error:', err.message);
+    return res.status(500).json({ success: false, error: 'Lỗi khi tạo dữ liệu mô phỏng ảnh QR cũ.' });
+  }
 });
 
 /**
