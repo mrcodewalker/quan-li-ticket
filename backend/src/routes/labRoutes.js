@@ -108,31 +108,64 @@ function getLabAesKey() {
   return crypto.createHash('sha256').update(secretSource).digest();
 }
 
+function countDifferingBits(bufA, bufB) {
+  const len = Math.min(bufA.length, bufB.length);
+  let diff = 0;
+  for (let i = 0; i < len; i++) {
+    let xor = bufA[i] ^ bufB[i];
+    while (xor > 0) {
+      diff += xor & 1;
+      xor >>= 1;
+    }
+  }
+  return diff;
+}
+
 router.post('/crypto-sim', (req, res) => {
-  const { mode, plaintext, ivHex, authTagHex, ciphertextHex, canonicalString, signatureBase64 } = req.body || {};
+  const {
+    mode,
+    plaintext,
+    ivHex,
+    authTagHex,
+    ciphertextHex,
+    canonicalString,
+    signatureBase64,
+    password,
+    salt,
+    iterations,
+    ticketId,
+    qrSecretSeed
+  } = req.body || {};
 
   if (mode === 'AES_ENCRYPT') {
+    const t0 = process.hrtime.bigint();
     const text = String(plaintext || 'Nguyễn Minh Anh | SĐT: 0988765432 | CCCD: 079204008899');
+    const plainBuf = Buffer.from(text, 'utf8');
     const key = getLabAesKey();
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-    const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+    const encrypted = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
     const authTag = cipher.getAuthTag();
+    const elapsedUs = Number(process.hrtime.bigint() - t0) / 1000;
 
     return res.json({
       success: true,
       data: {
-        algorithm: 'AES-256-GCM (AEAD)',
+        algorithm: 'AES-256-GCM (AEAD / AndroidKeyStore TEE Compatible)',
+        plaintextUtf8Hex: plainBuf.toString('hex'),
         ivHex: iv.toString('hex'),
         authTagHex: authTag.toString('hex'),
         ciphertextHex: encrypted.toString('hex'),
+        keyFingerprintSha256: crypto.createHash('sha256').update(key).digest('hex').slice(0, 16),
         combinedFormat: `ENCv1:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`,
-        plaintextLength: Buffer.byteLength(text, 'utf8')
+        plaintextLength: plainBuf.length,
+        elapsedUs: Math.round(elapsedUs)
       }
     });
   }
 
   if (mode === 'AES_DECRYPT') {
+    const t0 = process.hrtime.bigint();
     try {
       const key = getLabAesKey();
       const iv = Buffer.from(String(ivHex || ''), 'hex');
@@ -150,42 +183,116 @@ router.post('/crypto-sim', (req, res) => {
       const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAuthTag(tag);
       const dec = Buffer.concat([decipher.update(enc), decipher.final()]);
+      const elapsedUs = Number(process.hrtime.bigint() - t0) / 1000;
 
       return res.json({
         success: true,
         tamperDetected: false,
         data: {
           decryptedPlaintext: dec.toString('utf8'),
-          integrityStatus: 'VERIFIED_INTACT (128-bit GCM Tag Matched)'
+          decryptedUtf8Hex: dec.toString('hex'),
+          integrityStatus: 'VERIFIED_INTACT (128-bit GMAC Tag Matched)',
+          elapsedUs: Math.round(elapsedUs)
         }
       });
     } catch (err) {
+      const elapsedUs = Number(process.hrtime.bigint() - t0) / 1000;
       return res.status(400).json({
         success: false,
         tamperDetected: true,
         error: 'AEADBadTagException: Phát hiện bản mã hoặc thẻ xác thực đã bị sửa đổi (dù chỉ 1 bit)! Từ chối giải mã.',
-        cryptoEngineDetail: err.message
+        cryptoEngineDetail: err.message,
+        elapsedUs: Math.round(elapsedUs)
       });
     }
   }
 
   if (mode === 'ECDSA_VERIFY') {
+    const t0 = process.hrtime.bigint();
     const canonical = String(canonicalString || '');
     const sig = String(signatureBase64 || '');
+    const canonicalSha256Hex = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
     const isValid = verifyServerSignature(canonical, sig);
     const pubPem = getServerPublicKey() || '';
     const fingerprint = crypto.createHash('sha256').update(pubPem).digest('hex').slice(0, 32);
+    const elapsedUs = Number(process.hrtime.bigint() - t0) / 1000;
 
     return res.status(isValid ? 200 : 400).json({
       success: isValid,
       data: {
         signatureValid: isValid,
-        algorithm: 'SHA256withECDSA (secp256r1 / P-256)',
+        algorithm: 'SHA256withECDSA (secp256r1 / NIST P-256)',
         canonicalEvaluated: canonical,
+        canonicalSha256Hex,
         serverKeySha256Prefix: fingerprint,
+        elapsedUs: Math.round(elapsedUs),
         verdict: isValid
           ? 'CHỮ KÝ HỢP LỆ — Vé nguyên bản do Server SecureTicket phát hành.'
           : 'CHỮ KÝ KHÔNG KHỚP (FORGED/TAMPERED) — Dữ liệu vé đã bị chỉnh sửa trái phép!'
+      }
+    });
+  }
+
+  if (mode === 'PBKDF2_DERIVE') {
+    const t0 = process.hrtime.bigint();
+    const pwd = String(password || 'SecureTicket@2026');
+    const slt = String(salt || 'SecureTicketSalt2026');
+    const rounds = Math.min(100000, Math.max(1000, parseInt(iterations, 10) || 10000));
+    const derivedKey = crypto.pbkdf2Sync(pwd, Buffer.from(slt, 'utf8'), rounds, 32, 'sha256');
+    const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+
+    // Chứng minh Hiệu ứng Tuyết lở (Avalanche Effect) khi đổi 1 bit/ký tự mật khẩu
+    const mutatedPwd = pwd.slice(0, -1) + (pwd.endsWith('!') ? '?' : '!');
+    const mutatedKey = crypto.pbkdf2Sync(mutatedPwd, Buffer.from(slt, 'utf8'), rounds, 32, 'sha256');
+    const flippedBits = countDifferingBits(derivedKey, mutatedKey);
+    const avalanchePercent = Number(((flippedBits / 256) * 100).toFixed(1));
+
+    return res.json({
+      success: true,
+      data: {
+        algorithm: 'PBKDF2WithHmacSHA256 (Android HybridCrypto Standard)',
+        passwordInput: pwd,
+        saltUtf8: slt,
+        saltHex: Buffer.from(slt, 'utf8').toString('hex'),
+        iterations: rounds,
+        derivedKey256Hex: derivedKey.toString('hex'),
+        mutatedPasswordSample: mutatedPwd,
+        mutatedKey256Hex: mutatedKey.toString('hex'),
+        avalancheFlippedBits: `${flippedBits}/256 bits (${avalanchePercent}%)`,
+        elapsedMs: Number(elapsedMs.toFixed(2))
+      }
+    });
+  }
+
+  if (mode === 'HMAC_TOTP_SIM') {
+    const tId = String(ticketId || 'TKT-VIP-DEMO-2026');
+    const seed = String(qrSecretSeed || crypto.createHash('sha256').update(tId + ':seed').digest('hex'));
+    const nowMs = Date.now();
+    const currentSlice = Math.floor(nowMs / 30000);
+    const remainSec = 30 - (Math.floor(nowMs / 1000) % 30);
+
+    const msgCurrent = `${tId}:${currentSlice}`;
+    const fullHmacCurrent = crypto.createHmac('sha256', seed).update(msgCurrent).digest('hex');
+    const totpCurrent = fullHmacCurrent.slice(0, 16);
+
+    const expiredSlice = currentSlice - 2; // Ảnh chụp màn hình cũ 60s trước
+    const msgExpired = `${tId}:${expiredSlice}`;
+    const fullHmacExpired = crypto.createHmac('sha256', seed).update(msgExpired).digest('hex');
+    const totpExpired = fullHmacExpired.slice(0, 16);
+
+    return res.json({
+      success: true,
+      data: {
+        algorithm: 'HMAC-SHA256 Dynamic QR TOTP (30s Window)',
+        ticketId: tId,
+        currentSlice,
+        remainingSeconds: remainSec,
+        hmacInputCurrent: msgCurrent,
+        fullHmac256Hex: fullHmacCurrent,
+        activeTotp16Hex: totpCurrent,
+        expiredScreenshotSlice: expiredSlice,
+        expiredTotp16Hex: totpExpired,
+        antiScreenshotVerdict: `Mã chụp màn hình cũ (${totpExpired}) lệch khung thời gian -> Cổng từ chối ngay lập tức!`
       }
     });
   }

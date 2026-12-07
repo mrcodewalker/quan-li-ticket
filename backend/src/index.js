@@ -79,7 +79,7 @@ app.use('/api/lab', labRoutes);
 app.get('/lab', (req, res) => {
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'"
   );
   res.sendFile(path.resolve(__dirname, '../public/lab.html'));
 });
@@ -87,6 +87,17 @@ app.get('/lab', (req, res) => {
 app.get('/lab.js', (req, res) => {
   res.type('application/javascript');
   res.sendFile(path.resolve(__dirname, '../public/lab.js'));
+});
+
+app.get('/lab-3d.js', (req, res) => {
+  res.type('application/javascript');
+  res.sendFile(path.resolve(__dirname, '../public/lab-3d.js'));
+});
+
+app.get('/vendor/three.module.min.js', (req, res) => {
+  res.type('application/javascript');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(path.resolve(__dirname, '../public/vendor/three.module.min.js'));
 });
 
 // Health check endpoint
