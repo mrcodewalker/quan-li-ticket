@@ -1200,29 +1200,61 @@
           <span class="pillar-tag tag-data">SEPAY PULL &amp; TLS</span>
         </div>
 
-        <!-- 5A: SePay Congested Webhook Recovery + Anti-Duplicate + 3-Way Reconciliation -->
+        <!-- 5A: SePay Live API v2 Pull (Congested Webhook Recovery) + Anti-Duplicate + 3-Way Reconciliation -->
         <div class="workbench" style="border-color:rgba(16,185,129,0.45);">
           <div class="wb-title">
-            <span>🏦 5A. Nghẽn Thông báo Webhook SePay (Tiền Đã Về Mà Chưa Báo) → Chủ động Gọi API SePay Pull &amp; Đối soát 3 Bên</span>
+            <span>🏦 5A. Cổng SePay Live API v2 Pull (Xử lý Timeout Webhook Thật), Chống Giao dịch Trùng &amp; Đối soát 3 Bên</span>
+            <span id="sepayLiveConnBadge" class="role-pill role-STAFF">Đang kiểm tra SePay API v2...</span>
           </div>
+
+          <div class="sync-banner" style="border-color:rgba(245,158,11,0.42); background:linear-gradient(90deg, rgba(245,158,11,0.12), rgba(16,185,129,0.08));">
+            <div class="sync-banner-info">
+              <b>🔌 Công tắc Giả lập Đứt cáp / Timeout Cổng Nhận Webhook (<code>/sepay-webhook → HTTP 504</code>)</b>
+              <span id="webhookFaultHint">Khi BẬT: Bạn quét VietQR chuyển khoản thật → SePay bắn Webhook về bị trả 504 (<code>webhook_success=0</code>, đơn treo PENDING thật) để test gọi SePay Live API v2 Pull cứu đơn!</span>
+            </div>
+            <label class="switch-wrap" style="color:#fcd34d;">
+              <input type="checkbox" id="chkWebhookTimeoutFault" />
+              <span>Chặn Webhook (504)</span>
+            </label>
+          </div>
+
           <div class="grid-2">
             <div>
-              <label for="sepayPullOrderInput">Mã đơn hàng VietQR (Tự lấy từ App hoặc bấm Bước 1 tạo mới)</label>
-              <input id="sepayPullOrderInput" class="mono" placeholder="VD: 682914 (Tự động điền khi tạo đơn)" />
+              <label for="sepayPullOrderInput">Mã đơn VietQR cần tra cứu trên SePay (8 ký tự CSPRNG hoặc 6 số)</label>
+              <input id="sepayPullOrderInput" class="mono" placeholder="VD: A7K9M2X4 (Lấy từ App hoặc tạo đơn VietQR bên cạnh)" />
             </div>
             <div style="display:flex; align-items:end; gap:6px;">
-              <button id="btnCreateSandboxOrder" class="btn btn-secondary" style="flex:1;">🆕 1. Tạo Đơn PENDING Mới</button>
-              <button id="btnSyncAppOrderToSepay" class="btn btn-cyan" style="padding:7.5px 10px;" title="Lấy đơn PENDING vừa mở trên App Android">📱 Lấy Đơn App</button>
+              <button id="btnSyncAppOrderToSepay" class="btn btn-cyan" style="flex:1;" title="Đồng bộ đơn PENDING vừa mở trên App Android">📱 Lấy Đơn Đang Mở Trên App</button>
+              <button id="btnCreateSandboxOrder" class="btn btn-secondary" style="flex:1;">🆕 Tạo Đơn VietQR Thật</button>
             </div>
           </div>
-          <div class="btn-row">
-            <button id="btnSimWebhookCongested" class="btn btn-amber">💸 2. Khách Đã CK Về SePay Nhưng Nghẽn Webhook (Đơn Vẫn PENDING!)</button>
-            <button id="btnCallSepayPullVerify" class="btn btn-emerald">🔍 3. Gọi API SePay Pull (/verify-sepay) → Khôi phục &amp; Xuất Vé ECDSA!</button>
+
+          <div id="sepayLiveQrCard" class="hidden" style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; background:#071022; border:1px solid var(--border-bright); border-radius:10px; padding:10px 12px;">
+            <img id="sepayLiveQrImg" alt="Mã VietQR MB Bank thật" style="width:118px; height:118px; border-radius:8px; background:#fff; padding:4px; object-fit:contain; flex-shrink:0;" />
+            <div style="flex:1; min-width:210px; font-size:11px; line-height:1.55;">
+              <div style="font-weight:800; color:#6ee7b7; font-size:12px;" id="sepayQrTitle">Mã VietQR Napas 247 Thật (Quét bằng App Ngân hàng)</div>
+              <div>Ngân hàng: <b style="color:#fff;" id="sepayQrBank">MBBank — 0696961698888</b></div>
+              <div>Số tiền: <b style="color:#fcd34d; font-family:Consolas,monospace;" id="sepayQrAmount">2,000 ₫</b> · Trạng thái: <b id="sepayQrStatus" style="color:#67e8f9;">PENDING</b></div>
+              <div>Nội dung CK bắt buộc: <code id="sepayQrMemo" style="color:#22d3ee; font-weight:800; font-size:12px; background:#0f1b34; padding:2px 7px; border-radius:5px;">SECURE ...</code></div>
+              <div style="font-size:10px; color:var(--text-muted); margin-top:3px;">💡 Nếu đã bật <b>Chặn Webhook (504)</b> ở trên, sau khi quét chuyển khoản thật xong đơn vẫn treo PENDING → Bấm nút <b>Gọi SePay Live API v2 Pull</b> bên dưới để cứu vé!</div>
+            </div>
           </div>
+
           <div class="btn-row">
-            <button id="btnTestIdempotentDuplicate" class="btn btn-danger">🔁 4. Bắn Trùng Giao dịch (Idempotency-Key &amp; Mã GD SePay Trùng → Chặn Xuất 2 Vé)</button>
-            <button id="btnSimUnderpaidReconcile" class="btn btn-purple">⚠️ 5. Khách CK Thiếu Tiền (1.000đ/2.000đ) &amp; Chạy Đối Soát Sổ Cái 3 Bên</button>
+            <button id="btnCallSepayPullVerify" class="btn btn-emerald">🔍 Gọi Trực Tiếp SePay Live API v2 Pull (/verify-sepay)</button>
+            <button id="btnFetchLiveSepayList" class="btn btn-cyan">📡 Xem 5 Giao Dịch Thật Gần Nhất Từ SePay v2</button>
+            <button id="btnRunLiveReconcile" class="btn btn-purple">📊 Chạy Đối Soát Tự Động 3 Bên</button>
           </div>
+
+          <div style="border-top:1px dashed var(--border); padding-top:8px; margin-top:2px;">
+            <div style="font-size:10px; color:var(--text-dim); font-weight:700; margin-bottom:6px;">KỊCH BẢN KIỂM THỬ CHỐNG TRÙNG &amp; MÔ PHỎNG NHANH TRÊN LỚP (KHÔNG CẦN CHUYỂN TIỀN THẬT):</div>
+            <div class="btn-row">
+              <button id="btnTestIdempotentDuplicate" class="btn btn-danger">🔁 Chống Tạo Đơn Trùng (Idempotency-Key)</button>
+              <button id="btnOneClickSandboxPull" class="btn btn-amber">🧪 Demo Nhanh Không Cần CK Thật (Nghẽn → Pull Cứu Vé)</button>
+              <button id="btnSimUnderpaidReconcile" class="btn btn-secondary">⚠️ Test CK Thiếu Tiền (AMOUNT_MISMATCH)</button>
+            </div>
+          </div>
+
           <div id="sepayPullVerdictBox" class="verdict-banner verdict-ok hidden"></div>
         </div>
 

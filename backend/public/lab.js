@@ -3155,6 +3155,16 @@ document.getElementById('btnAuditLogs').addEventListener('click', loadSiemAuditL
 
 const sepayPullOrderInput = document.getElementById('sepayPullOrderInput');
 const sepayPullVerdictBox = document.getElementById('sepayPullVerdictBox');
+const sepayLiveConnBadge = document.getElementById('sepayLiveConnBadge');
+const chkWebhookTimeoutFault = document.getElementById('chkWebhookTimeoutFault');
+const webhookFaultHint = document.getElementById('webhookFaultHint');
+const sepayLiveQrCard = document.getElementById('sepayLiveQrCard');
+const sepayLiveQrImg = document.getElementById('sepayLiveQrImg');
+const sepayQrTitle = document.getElementById('sepayQrTitle');
+const sepayQrBank = document.getElementById('sepayQrBank');
+const sepayQrAmount = document.getElementById('sepayQrAmount');
+const sepayQrStatus = document.getElementById('sepayQrStatus');
+const sepayQrMemo = document.getElementById('sepayQrMemo');
 const tlsPinVerdictBox = document.getElementById('tlsPinVerdictBox');
 const oauthCaptchaVerdictBox = document.getElementById('oauthCaptchaVerdictBox');
 const labCaptchaWrap = document.getElementById('labCaptchaWrap');
@@ -3239,6 +3249,76 @@ async function ensureCustomerToken() {
   return r.data?.data?.accessToken || state.accessToken;
 }
 
+function renderLiveVietQrOrderCard(ord) {
+  if (!ord || !sepayLiveQrCard) return;
+  sepayLiveQrCard.classList.remove('hidden');
+  const memo = ord.transferContent || `SECURE ${ord.orderCode}`;
+  const amt = Number(ord.amount || 2000);
+  const bankAcc = ord.bankAccountNo || '0696961698888';
+  const bankId = ord.bankId || 'MB';
+  const qrUrl =
+    ord.qrImageUrl ||
+    `https://img.vietqr.io/image/${bankId}-${bankAcc}-compact2.png?amount=${amt}&addInfo=${encodeURIComponent(memo)}`;
+  if (sepayLiveQrImg) sepayLiveQrImg.src = qrUrl;
+  if (sepayQrTitle) sepayQrTitle.textContent = `Đơn VietQR #${ord.orderCode} — ${ord.eventTitle || 'Sự kiện SecureTicket'}`;
+  if (sepayQrBank) sepayQrBank.textContent = `${bankId} — ${bankAcc} (${ord.accountName || 'MB BANK'})`;
+  if (sepayQrAmount) sepayQrAmount.textContent = `${amt.toLocaleString('vi-VN')} ₫`;
+  if (sepayQrStatus) {
+    sepayQrStatus.textContent = ord.status || 'PENDING';
+    sepayQrStatus.style.color = ord.status === 'PAID' ? '#34d399' : '#67e8f9';
+  }
+  if (sepayQrMemo) sepayQrMemo.textContent = memo;
+}
+
+async function refreshSepayLiveStatus() {
+  try {
+    const r = await apiFetch('/api/lab/sepay-live-status', { method: 'GET' }, '');
+    const d = r.data?.data || {};
+    if (sepayLiveConnBadge) {
+      if (d.liveApiConfigured) {
+        sepayLiveConnBadge.textContent = `🟢 SePay Live API v2 (${d.bankAccountNo || '0696961698888'})`;
+        sepayLiveConnBadge.className = 'role-pill role-STAFF';
+      } else {
+        sepayLiveConnBadge.textContent = '🟡 Chưa cấu hình SEPAY_API_TOKEN';
+        sepayLiveConnBadge.className = 'role-pill role-ORGANIZER';
+      }
+    }
+    if (chkWebhookTimeoutFault && d.faultState) {
+      chkWebhookTimeoutFault.checked = Boolean(d.faultState.dropWebhookTimeout);
+    }
+  } catch (_) {}
+}
+
+if (chkWebhookTimeoutFault) {
+  chkWebhookTimeoutFault.addEventListener('change', async (e) => {
+    const enabled = e.currentTarget.checked;
+    const r = await apiFetch(
+      '/api/lab/webhook-fault',
+      { method: 'POST', body: JSON.stringify({ dropWebhookTimeout: enabled }) },
+      ''
+    );
+    showVerdict(
+      sepayPullVerdictBox,
+      !enabled,
+      enabled
+        ? `⚡ <b>ĐÃ BẬT CHẶN WEBHOOK (HTTP 504 TIMEOUT):</b> Mọi thông báo đẩy từ SePay vào <code>/api/payment/sepay-webhook</code> sẽ bị trả mã lỗi 504 (SePay gắn cờ <code>webhook_success = 0</code> &amp; chờ Fibonacci Retry 33p). Bây giờ bạn có thể quét mã VietQR chuyển khoản thật rồi bấm <b>Gọi Trực Tiếp SePay Live API v2 Pull</b> để cứu đơn!`
+        : `✅ <b>ĐÃ TẮT CHẶN WEBHOOK:</b> Cổng <code>/api/payment/sepay-webhook</code> hoạt động tự động thời gian thực bình thường.`
+    );
+    pushLog({
+      category: 'DATA',
+      kind: enabled ? 'warn' : 'success',
+      title: enabled
+        ? 'BẬT Công tắc Giả lập Nghẽn / Timeout Cổng Webhook (/sepay-webhook -> HTTP 504)'
+        : 'TẮT Công tắc Chặn Webhook — Nhận thông báo tự động bình thường',
+      explain: r.data?.message || '',
+      endpoint: 'POST /api/lab/webhook-fault',
+      status: r.status,
+      latencyMs: r.latencyMs,
+      payload: r.data
+    });
+  });
+}
+
 async function ensurePendingOrderForSepayDemo(forceNew = false) {
   const tok = await ensureCustomerToken();
   if (!forceNew && sepayPullOrderInput.value.trim()) {
@@ -3249,27 +3329,29 @@ async function ensurePendingOrderForSepayDemo(forceNew = false) {
   if (ord?.orderCode) {
     sepayPullOrderInput.value = ord.orderCode;
     orderCodeInput.value = ord.orderCode;
+    renderLiveVietQrOrderCard(ord);
     return { orderCode: ord.orderCode, order: ord, tok };
   }
   return { orderCode: sepayPullOrderInput.value.trim(), tok };
 }
 
-// 5A-1: Tạo đơn VietQR PENDING mới
+// 5A-1: Tạo đơn VietQR PENDING thật kèm hiển thị ảnh mã QR quét chuyển khoản ngân hàng
 document.getElementById('btnCreateSandboxOrder').addEventListener('click', async () => {
   const { orderCode, order } = await ensurePendingOrderForSepayDemo(true);
+  renderLiveVietQrOrderCard(order);
   showVerdict(
     sepayPullVerdictBox,
     true,
-    `✅ Đã tạo đơn VietQR <b>#${escapeHtml(orderCode)}</b> (${order?.amount || 2000} ₫) trạng thái <b>PENDING</b>. Bấm tiếp Bước 2 để mô phỏng nghẽn Webhook!`
+    `✅ Đã khóa ghế &amp; tạo đơn VietQR thật <b>#${escapeHtml(orderCode)}</b> (<b>${(order?.amount || 2000).toLocaleString('vi-VN')} ₫</b> · Nội dung: <code>SECURE ${escapeHtml(orderCode)}</code>). Bạn có thể bật <b>Chặn Webhook (504)</b>, quét mã QR trên bằng App Ngân hàng rồi bấm <b>Gọi Trực Tiếp SePay Live API v2 Pull</b>!`
   );
   pushLog({
     category: 'DATA',
     kind: 'success',
-    title: `Tạo Đơn VietQR PENDING #${orderCode} phục vụ kiểm thử SePay Pull`,
-    explain: 'Đơn hàng đang chờ thanh toán (PENDING). Sẵn sàng mô phỏng sự cố tiền về ngân hàng nhưng mất thông báo Webhook.',
+    title: `Tạo Đơn VietQR Thật #${orderCode} (${order?.amount || 2000} ₫ · PENDING)`,
+    explain: 'Đã khóa ghế FOR UPDATE và hiển thị mã VietQR Napas 247 thật để quét bằng mọi App Ngân hàng.',
     endpoint: 'POST /api/lab/create-sandbox-order',
     status: 201,
-    latencyMs: 16,
+    latencyMs: 18,
     payload: order
   });
 });
@@ -3283,87 +3365,91 @@ document.getElementById('btnSyncAppOrderToSepay').addEventListener('click', asyn
   if (pending) {
     sepayPullOrderInput.value = pending.orderCode;
     orderCodeInput.value = pending.orderCode;
+    renderLiveVietQrOrderCard(pending);
     showVerdict(
       sepayPullVerdictBox,
       true,
-      `📱 Đã đồng bộ đơn <b>#${escapeHtml(pending.orderCode)}</b> (${escapeHtml(pending.status)} · ${pending.amount} ₫) từ App Android!`
+      `📱 Đã đồng bộ đơn <b>#${escapeHtml(pending.orderCode)}</b> (Trạng thái: <b>${escapeHtml(pending.status)}</b> · ${Number(pending.amount || 0).toLocaleString('vi-VN')} ₫) từ App Android!`
     );
   } else {
-    showVerdict(sepayPullVerdictBox, false, 'Chưa có đơn PENDING nào trên App. Hãy bấm "1. Tạo Đơn PENDING Mới".');
+    showVerdict(sepayPullVerdictBox, false, 'Chưa có đơn hàng nào trên tài khoản khách. Hãy mở App bấm Mua vé hoặc bấm "Tạo Đơn VietQR Thật".');
   }
 });
 
-// 5A-2: Khách chuyển khoản thành công về SePay nhưng bị nghẽn/mất Webhook (Đơn vẫn PENDING)
-document.getElementById('btnSimWebhookCongested').addEventListener('click', async () => {
-  const { orderCode, tok } = await ensurePendingOrderForSepayDemo(false);
-  const r = await apiFetch(
-    '/api/payment/simulate-congested-webhook',
-    { method: 'POST', body: JSON.stringify({ orderCode }) },
-    tok
-  );
+// 5A-2: Xem 5 giao dịch ngân hàng THẬT gần nhất trực tiếp từ SePay Live API v2
+document.getElementById('btnFetchLiveSepayList').addEventListener('click', async () => {
+  const r = await apiFetch('/api/lab/sepay-live-status?includeRecent=1', { method: 'GET' }, '');
   const d = r.data?.data || {};
-  const tx = d.settledBankTransaction || {};
+  const txs = d.recentTransactions || [];
+  const ok = Boolean(d.liveApiCalled && txs.length >= 0 && !d.liveApiError);
+
+  const previewLines = txs
+    .map(
+      (t, idx) =>
+        `${idx + 1}. [${t.transaction_date || ''}] +${Number(t.amount_in || 0).toLocaleString('vi-VN')} ₫ | Ref: ${t.reference_number || t.id} | webhook_success=${t.webhook_success ?? '—'} | "${t.transaction_content}"`
+    )
+    .join('\n');
 
   showVerdict(
     sepayPullVerdictBox,
-    false,
-    `⚠️ <b>NGHẼN WEBHOOK:</b> Tiền (${tx.amount_in || d.expectedAmount || 2000} ₫, Mã NH: <code>${escapeHtml(tx.reference_number || '')}</code>) đã vào sao kê MB Bank / SePay, nhưng gói Webhook bị rớt nên đơn <b>#${escapeHtml(orderCode)}</b> vẫn treo <b>${escapeHtml(d.orderStatus || 'PENDING')}</b>!`
+    ok,
+    ok
+      ? `📡 <b>SEPAY LIVE API ${escapeHtml((d.apiVersion || 'v2').toUpperCase())} (HTTP ${d.httpStatus || 200}):</b> Đã kéo trực tiếp <b>${txs.length}</b> giao dịch tiền vào thật gần nhất của TK <b>${escapeHtml(d.bankAccountNo || '')}</b> từ <code>${escapeHtml(d.endpointQueried || '')}</code>!`
+      : `⚠️ Không gọi được SePay Live API: ${escapeHtml(d.liveApiError || 'Kiểm tra kết nối mạng')}`
   );
 
   trigger3DScenario({
-    title: `Sự cố Nghẽn Thông báo Webhook: Tiền Đã Về MB Bank / SePay Nhưng Đơn #${orderCode} Vẫn Treo PENDING!`,
-    badge: 'WEBHOOK CONGESTED',
-    theme: 'amber',
-    algo: 'Async Webhook Drop / Network Congestion Scenario',
+    title: `Truy Vấn Trực Tiếp Sao Kê Ngân Hàng Thật Qua SePay API ${(d.apiVersion || 'v2').toUpperCase()} (${txs.length} Giao Dịch Gần Nhất)`,
+    badge: `SEPAY API ${(d.apiVersion || 'V2').toUpperCase()} LIVE`,
+    theme: 'cyan',
+    algo: 'GET https://userapi.sepay.vn/v2/transactions (Bearer API Token · Rate-Limit <= 3 req/s)',
     cameraPreset: 'overview',
     stages: [
       {
-        shortName: '1. Tiền vào MB Bank / SePay',
-        stepTitle: `Chặng 1/2: Khách Quét VietQR Chuyển Khoản Thành Công — Tiền Đã Vào Sao Kê SePay (${tx.reference_number || 'FT26...'})`,
-        routeLabel: '📱 App Ngân Hàng Khách ➔ 🏦 Sao kê MB Bank / SePay',
-        from: 'phone',
+        shortName: '1. Gọi userapi.sepay.vn/v2',
+        stepTitle: `Chặng 1/2: Server Gửi HTTPS GET Tới ${d.endpointQueried || 'userapi.sepay.vn/v2/transactions'} Kèm Bearer Token`,
+        routeLabel: '🛡️ SecureTicket Backend ➔ 🌐 userapi.sepay.vn/v2/transactions',
+        from: 'shield',
         to: 'gate',
+        packetType: 'default',
+        outcome: 'pass',
+        verdictKind: 'info',
+        floatingTag: 'GET /v2/transactions?transfer_type=in',
+        beforeHtml: `Authorization: Bearer QOCH8GZE...****\nAccount: <mark class="hl-cyan">${escapeHtml(d.bankAccountNo || '0696961698888')}</mark>`,
+        transformHtml: `Bộ điều tiết tốc độ (Rate-Limit Shield) giữ giãn cách >= 360ms (< 3 req/s theo chuẩn SePay API v2).`,
+        afterHtml: `HTTP Status: <mark class="hl-emerald">${d.httpStatus || 200} OK (${escapeHtml(d.apiVersion || 'v2')})</mark>`
+      },
+      {
+        shortName: '2. Nhận Sao kê MB Bank Thật',
+        stepTitle: `Chặng 2/2: Trả Về ${txs.length} Biến Động Số Dư Thật (Kèm Cờ webhook_success & Mã Tham Chiếu FT...)`,
+        routeLabel: '🏦 SePay Live Cloud ➔ 🛡️ Reconciliation & Pull Engine',
+        from: 'gate',
+        to: 'vault',
         packetType: 'ecdsa',
         outcome: 'pass',
         verdictKind: 'ok',
-        floatingTag: `💸 +${tx.amount_in || 2000} ₫ | SECURE ${orderCode}`,
-        nodeBadges: { phone: 'Đã trừ tiền tài khoản khách', gate: `🏦 SePay Tx #${tx.id || ''}` },
-        beforeHtml: `Nội dung CK: <mark class="hl-cyan">SECURE ${escapeHtml(orderCode)}</mark>\nSố tiền chuyển vào: <mark class="hl-emerald">${escapeHtml(tx.amount_in || '2000.00')} VND</mark>`,
-        transformHtml: `Ngân hàng MB Bank hạch toán thành công mã tham chiếu ${escapeHtml(tx.reference_number || '')} lên sao kê SePay.`,
-        afterHtml: `Trạng thái sao kê ngân hàng: <mark class="hl-emerald">SETTLED (TIỀN ĐÃ VỀ)</mark>`
-      },
-      {
-        shortName: '2. Nghẽn / Rớt Gói Webhook!',
-        stepTitle: `Chặng 2/2: ⚠️ Gói Tin Webhook Từ SePay Bắn Về Server Bị Nghẽn Mạng / Timeout → Đơn #${orderCode} Vẫn Treo PENDING!`,
-        routeLabel: '🏦 SePay Webhook Push ➔ ❌ RỚT GÓI TIN GIỮA ĐƯỜNG ➔ 🗄️ Order vẫn PENDING',
-        from: 'gate',
-        to: 'shield',
-        packetType: 'attack',
-        outcome: 'block_shield',
-        verdictKind: 'danger',
-        floatingTag: '⚠️ WEBHOOK TIMEOUT / DROPPED!',
-        nodeBadges: { gate: '⏳ Hàng đợi Webhook nghẽn', shield: '❓ Chưa nhận được thông báo!', vault: `Order #${orderCode}: PENDING` },
-        beforeHtml: `POST /api/payment/sepay-webhook (Bị đứt kết nối / nghẽn hàng đợi phía cổng trung gian)`,
-        transformHtml: `Server chưa nhận được HTTP Push nên chưa kích hoạt issueTicketOnPayment().\n=> Bấm Bước 3 để Server CHỦ ĐỘNG gọi REST API SePay Pull kiểm tra sao kê!`,
-        afterHtml: `<mark class="hl-rose">ĐƠN #${escapeHtml(orderCode)} VẪN ĐANG PENDING</mark>\nKhách đã bị trừ tiền nhưng chưa thấy vé trên màn hình!`
+        floatingTag: `✓ ${txs.length} Live Bank Transactions`,
+        beforeText: `Endpoint: ${d.endpointQueried || ''}`,
+        transformText: 'Chuẩn hóa mã giao dịch SEPAY-REF-<FT...> đồng nhất giữa Webhook và API v2 Pull',
+        afterHtml: `<mark class="hl-emerald">${escapeHtml(previewLines || 'Chưa có giao dịch tiền vào gần đây.')}</mark>`
       }
     ]
   });
 
   pushLog({
     category: 'DATA',
-    kind: 'warn',
-    title: `Mô phỏng Nghẽn Webhook: Tiền đã về SePay (${tx.reference_number}) nhưng đơn #${orderCode} vẫn PENDING`,
-    explain: 'Tình huống thực tế khi mạng chập chờn hoặc hàng đợi Webhook SePay quá tải. Cần cơ chế Active API Pull (/api/payment/verify-sepay) để cứu giao dịch.',
-    endpoint: 'POST /api/payment/simulate-congested-webhook',
+    kind: ok ? 'success' : 'error',
+    title: `Kéo Sao kê Thật từ SePay Live API ${(d.apiVersion || 'v2').toUpperCase()} (${txs.length} giao dịch)`,
+    explain: 'Dữ liệu kéo trực tiếp từ máy chủ SePay (userapi.sepay.vn/v2/transactions) của tài khoản MB Bank 0696961698888.',
+    endpoint: 'GET /api/lab/sepay-live-status?includeRecent=1',
     status: r.status,
     latencyMs: r.latencyMs,
-    payload: r.data
+    payload: d
   });
 });
 
-// 5A-3: Chủ động gọi API SePay Pull (/api/payment/verify-sepay) để kiểm tra & khôi phục giao dịch
-document.getElementById('btnCallSepayPullVerify').addEventListener('click', async () => {
+// 5A-3: Chủ động gọi SePay Live API v2 Pull (/api/payment/verify-sepay) để kiểm tra & khôi phục giao dịch
+async function executeSepayPullVerify() {
   const { orderCode, tok } = await ensurePendingOrderForSepayDemo(false);
   const r = await apiFetch(
     '/api/payment/verify-sepay',
@@ -3374,59 +3460,64 @@ document.getElementById('btnCallSepayPullVerify').addEventListener('click', asyn
   const d = r.data?.data || {};
   const tkt = d.ticket;
 
+  if (ok && sepayQrStatus) {
+    sepayQrStatus.textContent = 'PAID';
+    sepayQrStatus.style.color = '#34d399';
+  }
+
   showVerdict(
     sepayPullVerdictBox,
     ok,
     ok
-      ? `✅ <b>KHÔI PHỤC THÀNH CÔNG TỪ SEPAY API (${escapeHtml(d.gatewayTxId || 'PAID')}):</b> Đã xác nhận tiền về &amp; cấp vé ký số ECDSA <b>${escapeHtml(tkt?.ticket_code || '')}</b> ngay lập tức!`
-      : `ℹ️ Kết quả gọi SePay API: ${escapeHtml(r.data?.message || r.data?.error || 'Chưa tìm thấy tiền vào cho đơn này.')}`
+      ? `✅ <b>ĐỐI CHIẾU SEPAY API ${escapeHtml((d.sepayApiVersion || 'V2').toUpperCase())} THÀNH CÔNG (${escapeHtml(d.gatewayTxId || 'PAID')}):</b> Đã xác nhận tiền vào TK ngân hàng &amp; cấp vé ký số ECDSA <b>${escapeHtml(tkt?.ticket_code || '')}</b> ngay lập tức!`
+      : `ℹ️ <b>Kết quả tra cứu SePay Live API (${escapeHtml(d.sepayApiVersion || 'v2')}):</b> ${escapeHtml(r.data?.message || r.data?.error || 'Chưa phát sinh giao dịch tiền vào khớp mã đơn này.')}`
   );
 
   trigger3DScenario({
     title: ok
-      ? `Chủ động Gọi API SePay Pull (/verify-sepay) → Khôi phục Giao dịch Nghẽn & Xuất Vé ECDSA ${tkt?.ticket_code || ''}`
-      : `Gọi API SePay Pull Kiểm tra Đơn #${orderCode}: Chưa Có Biến động Tiền Vào`,
-    badge: ok ? 'SEPAY PULL RECOVERED' : 'SEPAY NOT FOUND',
+      ? `SePay Live API Pull (/verify-sepay) → Tìm Thấy Tiền Về (${d.gatewayTxId || 'PAID'}) & Xuất Vé ECDSA ${tkt?.ticket_code || ''}`
+      : `SePay Live API Pull Kiểm Tra Đơn #${orderCode}: Hiện Chưa Phát Sinh Tiền Vào Trên Sao Kê`,
+    badge: ok ? 'SEPAY V2 RECOVERED' : 'NO BANK TX YET',
     theme: ok ? 'emerald' : 'amber',
-    algo: 'GET my.sepay.vn/userapi/transactions/list + Row-Lock FOR UPDATE + ECDSA P-256',
+    algo: 'GET userapi.sepay.vn/v2/transactions?q=<orderCode> + Row-Lock FOR UPDATE + ECDSA P-256',
     cameraPreset: 'overview',
     stages: [
       {
-        shortName: '1. Truy vấn SePay REST API',
-        stepTitle: `Chặng 1/3: Server Chủ Động Gọi GET my.sepay.vn/userapi/transactions/list Tìm Mã 'SECURE ${orderCode}'`,
-        routeLabel: '🛡️ SecureTicket Backend ➔ 🏦 SePay UserAPI (Bearer Token)',
+        shortName: '1. Truy vấn SePay API v2',
+        stepTitle: `Chặng 1/3: Server Chủ Động Gọi SePay Live API (${d.sepayApiVersion || 'v2'}) Tìm Nội Dung 'SECURE ${orderCode}'`,
+        routeLabel: '🛡️ SecureTicket Backend ➔ 🌐 userapi.sepay.vn/v2/transactions',
         from: 'shield',
         to: 'gate',
         packetType: 'default',
         outcome: 'pass',
         verdictKind: 'info',
-        floatingTag: `🔍 Query: SECURE ${orderCode}`,
-        nodeBadges: { shield: '🔍 Active Pull Query', gate: '🏦 Tra cứu sổ sao kê MB Bank' },
+        floatingTag: `🔍 GET /v2/transactions?q=${orderCode}`,
+        nodeBadges: { shield: '🔍 Active Pull v2', gate: '🏦 Sao kê thực MB Bank' },
         beforeHtml: `POST /api/payment/verify-sepay { "orderCode": "${escapeHtml(orderCode)}" }`,
-        transformHtml: `GET https://my.sepay.vn/userapi/transactions/list?account_number=0696961698888&limit=30\nĐối chiếu Regex: /SECURE\\s*${escapeHtml(orderCode)}/`,
+        transformHtml: `${escapeHtml(d.sepayEndpoint || 'GET https://userapi.sepay.vn/v2/transactions')}\nĐối chiếu mã đơn: SECURE ${escapeHtml(orderCode)}`,
         afterHtml: ok
-          ? `Tìm thấy giao dịch tiền vào: <mark class="hl-emerald">${escapeHtml(d.gatewayTxId || 'PAID')}</mark>`
-          : `<mark class="hl-rose">Chưa thấy giao dịch khớp mã đơn #${escapeHtml(orderCode)}</mark>`
+          ? `Khớp giao dịch ngân hàng: <mark class="hl-emerald">${escapeHtml(d.gatewayTxId || 'PAID')}</mark>`
+          : `<mark class="hl-rose">Chưa có giao dịch tiền vào chứa mã 'SECURE ${escapeHtml(orderCode)}' trên SePay</mark>`
       },
       {
         shortName: '2. Khóa FOR UPDATE & Chống Trùng',
         stepTitle: ok
-          ? `Chặng 2/3: Kiểm Tra Chống Tiêu Thụ Trùng (${d.gatewayTxId || 'Unique Key'}) & Khóa Dòng Đơn Hàng FOR UPDATE`
-          : 'Chặng 2/3: Giữ Nguyên Trạng Thái Đơn Chờ Khách Chuyển Khoản',
+          ? `Chặng 2/3: Kiểm Tra Chống Tiêu Thụ Trùng (${d.gatewayTxId || 'SEPAY-REF'}) & Khóa Dòng Đơn Hàng FOR UPDATE`
+          : 'Chặng 2/3: Nguyên Tắc Fail-Closed — Chưa Thấy Tiền Thực Tế Trên Sao Kê Thì Tuyệt Đối Không Xuất Vé!',
         routeLabel: '🏦 Sao kê SePay ➔ 🛡️ Idempotency Guard ➔ 🗄️ payment_transactions',
         from: 'gate',
         to: 'vault',
         packetType: ok ? 'aead' : 'attack',
         outcome: ok ? 'pass' : 'block_shield',
         verdictKind: ok ? 'ok' : 'warn',
-        floatingTag: ok ? `✓ Unique Tx ${d.gatewayTxId || ''} | Amount Matched` : '⏳ Chưa phát sinh giao dịch',
+        floatingTag: ok ? `✓ ${d.gatewayTxId || ''} | Amount Matched` : '⏳ Giữ PENDING (Fail-Closed)',
         beforeHtml: ok
-          ? `Mã GD Ngân hàng: <mark class="hl-cyan">${escapeHtml(d.gatewayTxId || '')}</mark>\nSố tiền thực nhận: <mark class="hl-emerald">${escapeHtml(String(d.sepayTransaction?.amount_in || '2000.00'))} VND</mark>`
-          : `Order #${escapeHtml(orderCode)}`,
-        transformHtml: `SELECT * FROM orders WHERE order_code = ? FOR UPDATE\nKiểm tra UNIQUE(gateway_tx_id) trên bảng payment_transactions chống xuất 2 vé!`,
+          ? `Mã GD Chuẩn hóa: <mark class="hl-cyan">${escapeHtml(d.gatewayTxId || '')}</mark>\nSố tiền thực nhận: <mark class="hl-emerald">${escapeHtml(String(d.sepayTransaction?.amount_in || ''))} VND</mark>`
+          : `Order #${escapeHtml(orderCode)} (PENDING)`,
+        transformHtml: `SELECT * FROM orders WHERE order_code = ? FOR UPDATE\nKiểm tra UNIQUE(gateway_tx_id) đồng bộ cả mã FT... lẫn SePay ID chống cấp vé đúp!`,
         afterHtml: ok
           ? `<mark class="hl-emerald">RECONCILIATION STATUS = MATCHED (SEPAY_API_PULL)</mark>`
-          : `Đơn vẫn ở trạng thái chờ.`
+          : `Chờ khách hoàn tất chuyển khoản VietQR (hoặc dùng nút Demo Nhanh nếu không mở app ngân hàng).`
       },
       ...(ok
         ? [
@@ -3454,16 +3545,60 @@ document.getElementById('btnCallSepayPullVerify').addEventListener('click', asyn
     category: 'DATA',
     kind: ok ? 'success' : 'warn',
     title: ok
-      ? `Khôi phục Giao dịch Nghẽn Webhook từ SePay API (#${orderCode} → Vé ${tkt?.ticket_code || ''})`
-      : `Tra cứu SePay API cho Đơn #${orderCode}: Chưa có tiền vào`,
+      ? `Khôi phục Giao dịch Nghẽn Webhook qua SePay API v2 (#${orderCode} → Vé ${tkt?.ticket_code || ''})`
+      : `Tra cứu SePay Live API v2 cho Đơn #${orderCode}: Chưa phát sinh giao dịch`,
     explain: ok
-      ? 'Khi Webhook bị nghẽn, nút "Tôi đã chuyển khoản · Gọi SePay kiểm tra ngay" chủ động kéo sao kê từ SePay, kiểm tra chống trùng gateway_tx_id và cấp vé ký số tức thì!'
-      : 'Chưa thấy giao dịch trên sao kê SePay (Hãy bấm Bước 2 trước để giả lập khách đã chuyển khoản).',
+      ? 'Đã chủ động kéo biến động số dư từ SePay API v2, kiểm tra chống trùng SEPAY-REF-FT... và cấp vé ký số ECDSA tức thì!'
+      : 'Đã gọi thẳng lên máy chủ SePay nhưng chưa có khoản chuyển khoản thật nào mang nội dung của đơn này.',
     endpoint: 'POST /api/payment/verify-sepay',
     status: r.status,
     latencyMs: r.latencyMs,
     payload: r.data
   });
+}
+
+document.getElementById('btnCallSepayPullVerify').addEventListener('click', executeSepayPullVerify);
+
+// 5A-3b: Chạy Đối soát Tự động 3 Bên trực tiếp với SePay Live API v2
+document.getElementById('btnRunLiveReconcile').addEventListener('click', async () => {
+  const adminLogin = await apiFetch(
+    '/api/auth/login',
+    { method: 'POST', body: JSON.stringify({ email: 'admin@secureticket.com', password: 'SecureTicket@2026' }) },
+    ''
+  );
+  const adminTok = adminLogin.data?.data?.accessToken;
+  const reconRes = await apiFetch('/api/payment/reconciliation/run', { method: 'POST', body: JSON.stringify({}) }, adminTok);
+  const report = reconRes.data?.data || {};
+  const sum = report.summary || {};
+
+  showVerdict(
+    sepayPullVerdictBox,
+    sum.discrepancyCount === 0,
+    `📊 <b>KẾT QUẢ ĐỐI SOÁT 3 BÊN (SEPAY V2 ↔ ORDERS ↔ TICKETS):</b> Đã khớp chuẩn <b>${sum.matchedCount || 0}</b> giao dịch (<b>${Number(sum.matchedBankAmount || 0).toLocaleString('vi-VN')} ₫</b>) · Đã cứu tự động <b>${sum.recoveredOrdersCount || 0}</b> đơn nghẽn · Chặn lặp: <b>${sum.duplicateBlockedCount || 0}</b> · Giao dịch lệch chờ xử lý: <b>${sum.discrepancyCount || 0}</b>.`
+  );
+
+  pushLog({
+    category: 'DATA',
+    kind: 'success',
+    title: `Đối soát Tự động 3 Bên với SePay Live API v2 (Khớp: ${sum.matchedCount || 0} · Lệch: ${sum.discrepancyCount || 0})`,
+    explain: reconRes.data?.message || '',
+    endpoint: 'POST /api/payment/reconciliation/run',
+    status: reconRes.status,
+    latencyMs: reconRes.latencyMs,
+    payload: { summary: sum, latestLedger: (report.transactions || []).slice(0, 5) }
+  });
+});
+
+// 5A-3c: Nút Demo Nhanh 1-Click trên lớp khi không mở App Ngân hàng chuyển tiền thật
+document.getElementById('btnOneClickSandboxPull').addEventListener('click', async () => {
+  const { orderCode, order, tok } = await ensurePendingOrderForSepayDemo(true);
+  renderLiveVietQrOrderCard(order);
+  await apiFetch(
+    '/api/payment/simulate-congested-webhook',
+    { method: 'POST', body: JSON.stringify({ orderCode }) },
+    tok
+  );
+  await executeSepayPullVerify();
 });
 
 // 5A-4: Kiểm thử Chống Giao dịch Trùng (Idempotency-Key khi đặt đơn + Chặn gạch nợ trùng 1 đơn PAID)
@@ -3949,6 +4084,7 @@ document.getElementById('btnRunFullDemo').addEventListener('click', async (e) =>
 (async function initBoot() {
   await loginWithCredentials('customer@secureticket.com', 'SecureTicket@2026', false, true);
   await syncRealDynamicQrSilent();
+  await refreshSepayLiveStatus();
   // Chạy sẵn 1 kịch bản mã hóa AES-256-GCM 3D ở chế độ Slow-Motion ngay khi mở trang để giảng viên thấy ngay sân khấu 3D sống động!
   await runAesEncryptSim(true);
 })();

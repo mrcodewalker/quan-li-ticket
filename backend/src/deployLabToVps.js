@@ -1,10 +1,12 @@
 import { Client } from 'ssh2';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const backendRoot = path.resolve(__dirname, '..');
+dotenv.config({ path: path.join(backendRoot, '.env') });
 
 const RELATIVE_FILES = [
   'src/index.js',
@@ -64,13 +66,22 @@ conn.on('ready', async () => {
 
     await execRemote(conn, 'chmod 600 /var/www/secureticket-backend/keys/tls_server_key.pem && (ufw allow 5000/tcp || true) && (ufw allow 5443/tcp || true)');
 
+    const liveSepayToken = (process.env.SEPAY_API_TOKEN || '').trim();
+    if (liveSepayToken) {
+      await execRemote(
+        conn,
+        `sed -i '/^SEPAY_API_TOKEN=/d' /var/www/secureticket-backend/.env && sed -i '/^SEPAY_API_V2_URL=/d' /var/www/secureticket-backend/.env && printf '\\nSEPAY_API_TOKEN=${liveSepayToken}\\nSEPAY_API_V2_URL=https://userapi.sepay.vn/v2/transactions\\n' >> /var/www/secureticket-backend/.env`
+      );
+      console.log('[DeployVPS] Configured SEPAY_API_TOKEN & SEPAY_API_V2_URL in remote .env');
+    }
+
     console.log('[DeployVPS] Restarting PM2 secureticket-backend...');
-    await execRemote(conn, 'pm2 restart secureticket-backend');
+    await execRemote(conn, 'pm2 restart secureticket-backend --update-env');
     await new Promise((r) => setTimeout(r, 3000));
 
     const check = await execRemote(
       conn,
-      'curl -s http://127.0.0.1:5000/health && echo "" && curl -sk https://127.0.0.1:5443/api/crypto/tls-pin-info && echo "" && curl -s -o /dev/null -w "lab_http_status=%{http_code}\\n" http://127.0.0.1:5000/lab'
+      'curl -s http://127.0.0.1:5000/health && echo "" && curl -s "http://127.0.0.1:5000/api/lab/sepay-live-status?includeRecent=1" | head -c 420 && echo "" && curl -s -o /dev/null -w "lab_http_status=%{http_code}\\n" http://127.0.0.1:5000/lab'
     );
     console.log('[DeployVPS] Verification:\n' + check.stdout.trim());
     if (check.stderr.trim()) {

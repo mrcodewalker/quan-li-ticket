@@ -20,7 +20,10 @@ import {
   pullRecentSepayTransactions,
   findSepayTransactionForOrderCode,
   extractOrderCodeFromContent,
-  generateUniqueOrderCode
+  generateUniqueOrderCode,
+  buildSepayGatewayTxIds,
+  getWebhookFaultState,
+  recordDroppedWebhookAttempt
 } from '../services/sepayService.js';
 import {
   MAX_ACTIVE_TICKETS_PER_EVENT,
@@ -80,6 +83,17 @@ export async function ensureOrderColumns() {
   } catch (err) {
     console.warn('[Payment] payment_transactions table migration warning:', err.message);
   }
+}
+
+async function hasAnyGatewayTxAlias(executor, aliasIds = []) {
+  const validIds = (aliasIds || []).filter(Boolean);
+  if (validIds.length === 0) return null;
+  const placeholders = validIds.map(() => '?').join(', ');
+  const [rows] = await executor.execute(
+    `SELECT id, gateway_tx_id, reconciliation_status FROM payment_transactions WHERE gateway_tx_id IN (${placeholders}) LIMIT 1`,
+    validIds
+  );
+  return rows[0] || null;
 }
 
 async function recordPaymentLedger(executor, {
@@ -1055,6 +1069,30 @@ router.post('/sepay-webhook', async (req, res) => {
 
   console.log('[SePay Webhook] Received payload:', JSON.stringify(sepayData));
 
+  // Công tắc mô phỏng sự cố Đứt cáp / Nghẽn Cổng nhận Webhook (Phục vụ Demo thực tế trên /lab):
+  // Trả HTTP 504 để SePay đánh dấu webhook_success = 0 & xếp lịch Fibonacci Retry 33 phút -> Đơn treo PENDING thật 100%!
+  const faultState = getWebhookFaultState();
+  if (faultState.dropWebhookTimeout) {
+    recordDroppedWebhookAttempt(sepayData);
+    await logSecurityEvent({
+      action: 'SEPAY_WEBHOOK_TIMEOUT_504_SIMULATED',
+      severity: 'WARNING',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        reason: 'Lab Webhook Congestion Switch is ON -> Returning HTTP 504 so client can recover via SePay API v2 Pull',
+        content: sepayData?.content || sepayData?.description || null,
+        referenceCode: sepayData?.referenceCode || sepayData?.reference_number || null,
+        transferAmount: sepayData?.transferAmount ?? null
+      }
+    });
+    return res.status(504).json({
+      success: false,
+      errorCode: 'WEBHOOK_GATEWAY_TIMEOUT_SIMULATED',
+      error: 'Cổng nhận Webhook đang ở chế độ mô phỏng nghẽn mạng (HTTP 504). Hãy dùng SePay API Pull (/api/payment/verify-sepay) để khôi phục giao dịch!'
+    });
+  }
+
   // Phase 1 (FR-01, FR-02, FR-03): Bắt buộc xác thực Fail-Closed HMAC-SHA256 & Chống Replay Attack
   const sepaySigHeader = req.headers['x-sepay-signature'];
   const sepayTimestamp = req.headers['x-sepay-timestamp'];
@@ -1151,29 +1189,25 @@ router.post('/sepay-webhook', async (req, res) => {
     }
 
     const order = orderRows[0];
-    const incomingGatewayTxId = sepayData.id ? `SEPAY-${sepayData.id}` : null;
+    const { primaryId: incomingGatewayTxId, aliasIds: incomingAliases } = buildSepayGatewayTxIds(sepayData);
 
-    // Phân biệt rõ: (1) SePay bắn lặp lại CÙNG 1 mã giao dịch ngân hàng vs (2) Giao dịch chuyển tiền THẬT thứ 2 trùng nội dung!
-    if (incomingGatewayTxId) {
-      const [dupTx] = await conn.execute(
-        'SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1',
-        [incomingGatewayTxId]
-      );
-      if (dupTx.length > 0) {
-        await conn.rollback();
-        await recordPaymentLedger(pool, {
-          gateway: 'SEPAY',
-          gatewayTxId: null,
-          orderId: order.id,
-          orderCode,
-          expectedAmount: order.amount,
-          receivedAmount: transferAmount,
-          reconciliationStatus: 'DUPLICATE_IGNORED',
-          ticketId: order.ticket_id,
-          rawContent: content
-        });
-        return res.json({ success: true, message: 'Webhook lặp lại của cùng 1 mã giao dịch SePay đã xử lý (Idempotent).' });
-      }
+    // Phân biệt rõ: (1) SePay bắn lặp lại CÙNG 1 mã giao dịch ngân hàng (kể cả khi đã được cứu trước đó qua API v2 Pull!)
+    // vs (2) Giao dịch chuyển tiền THẬT thứ 2 trùng nội dung!
+    const existingByAlias = await hasAnyGatewayTxAlias(conn, incomingAliases);
+    if (existingByAlias) {
+      await conn.rollback();
+      await recordPaymentLedger(pool, {
+        gateway: 'SEPAY',
+        gatewayTxId: null,
+        orderId: order.id,
+        orderCode,
+        expectedAmount: order.amount,
+        receivedAmount: transferAmount,
+        reconciliationStatus: 'DUPLICATE_IGNORED',
+        ticketId: order.ticket_id,
+        rawContent: content
+      });
+      return res.json({ success: true, message: 'Webhook lặp lại của cùng 1 giao dịch ngân hàng SePay đã xử lý trước đó (Idempotent).' });
     }
 
     if (order.status === 'PAID') {
@@ -1241,13 +1275,10 @@ router.post('/sepay-webhook', async (req, res) => {
       return res.json({ success: false, message: 'Số tiền chuyển khoản không đủ. Đã chuyển sang sổ đối soát.' });
     }
 
-    // Chặn mã giao dịch ngân hàng SePay trùng lặp ở cấp độ Unique Key
-    if (sepayData.id) {
-      const [dupTx] = await conn.execute(
-        'SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1',
-        [`SEPAY-${sepayData.id}`]
-      );
-      if (dupTx.length > 0) {
+    // Chặn mã giao dịch ngân hàng SePay trùng lặp ở cấp độ Unique Key / Reference Alias
+    if (incomingAliases.length > 0) {
+      const dupTx = await hasAnyGatewayTxAlias(conn, incomingAliases);
+      if (dupTx) {
         await conn.rollback();
         return res.json({ success: true, message: 'Mã giao dịch SePay đã được xử lý trước đó (Idempotent).' });
       }
@@ -1264,7 +1295,7 @@ router.post('/sepay-webhook', async (req, res) => {
     const ticketResult = await issueTicketOnPayment(conn, order, user);
     await recordPaymentLedger(conn, {
       gateway: 'SEPAY',
-      gatewayTxId: sepayData.id ? `SEPAY-${sepayData.id}` : `SEPAY-ORD-${orderCode}`,
+      gatewayTxId: incomingGatewayTxId || `SEPAY-ORD-${orderCode}`,
       orderId: order.id,
       orderCode,
       expectedAmount: order.amount,
@@ -1578,9 +1609,9 @@ router.post('/verify-sepay', authenticateToken, verifySepayRateLimiter, async (r
     // Nếu đơn đã PAID trước đó -> kiểm tra xem có phát sinh giao dịch chuyển tiền thừa thứ 2 cùng nội dung không, rồi trả về vé hiện có
     if (order.status === 'PAID' && order.ticket_id) {
       for (const extraTx of candidateTxs) {
-        const extraGwId = `SEPAY-${extraTx.id}`;
-        const [seen] = await conn.execute('SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1', [extraGwId]);
-        if (seen.length === 0) {
+        const { primaryId: extraGwId, aliasIds: extraAliases } = buildSepayGatewayTxIds(extraTx);
+        const seen = await hasAnyGatewayTxAlias(conn, extraAliases);
+        if (!seen && extraGwId) {
           await recordPaymentLedger(pool, {
             gateway: 'SEPAY_API_PULL',
             gatewayTxId: extraGwId,
@@ -1611,6 +1642,8 @@ router.post('/verify-sepay', authenticateToken, verifySepayRateLimiter, async (r
         data: {
           orderCode: order.order_code,
           status: 'PAID',
+          sepayApiVersion: sepayLookup.apiVersion,
+          liveApiCalled: sepayLookup.liveApiCalled,
           sepayEndpoint: sepayLookup.endpointQueried,
           ticket: ticketRows[0] || null
         }
@@ -1620,9 +1653,9 @@ router.post('/verify-sepay', authenticateToken, verifySepayRateLimiter, async (r
     // Lọc lấy giao dịch SePay chưa từng được ghi sổ (Hỗ trợ khách lần 1 chuyển thiếu tiền, lần 2 chuyển lại đủ tiền cùng nội dung!)
     let matchedTx = null;
     for (const tx of candidateTxs) {
-      const gwId = `SEPAY-${tx.id}`;
-      const [seen] = await conn.execute('SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1', [gwId]);
-      if (seen.length === 0) {
+      const { aliasIds } = buildSepayGatewayTxIds(tx);
+      const seen = await hasAnyGatewayTxAlias(conn, aliasIds);
+      if (!seen) {
         matchedTx = tx;
         break;
       }
@@ -1637,32 +1670,31 @@ router.post('/verify-sepay', authenticateToken, verifySepayRateLimiter, async (r
       return res.json({
         success: false,
         foundOnSepay: false,
-        message: `Đã gọi SePay API kiểm tra sao kê TK ${BANK_ACCOUNT_NO}: Chưa thấy giao dịch tiền vào cho nội dung 'SECURE ${order.order_code}'.`,
+        message: `Đã gọi trực tiếp SePay Live API (${sepayLookup.apiVersion || 'v2'}) kiểm tra TK ${BANK_ACCOUNT_NO}: Hiện chưa có giao dịch tiền vào khớp nội dung 'SECURE ${order.order_code}'.`,
         data: {
           orderCode: order.order_code,
           status: order.status,
+          sepayApiVersion: sepayLookup.apiVersion,
+          liveApiCalled: sepayLookup.liveApiCalled,
           sepayEndpoint: sepayLookup.endpointQueried,
           liveApiConfigured: sepayLookup.liveApiConfigured
         }
       });
     }
 
-    const gatewayTxId = `SEPAY-${matchedTx.id}`;
+    const { primaryId: gatewayTxId, aliasIds: matchedAliases } = buildSepayGatewayTxIds(matchedTx);
     const receivedAmount = Number(matchedTx.amount_in ?? matchedTx.transferAmount ?? 0);
     const rawContent = String(matchedTx.transaction_content || matchedTx.content || `SECURE ${order.order_code}`);
 
-    // Chống tiêu thụ trùng 1 mã giao dịch SePay
-    const [existingLedger] = await conn.execute(
-      'SELECT id, reconciliation_status FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1',
-      [gatewayTxId]
-    );
-    if (existingLedger.length > 0) {
+    // Chống tiêu thụ trùng 1 mã giao dịch SePay (kiểm tra cả SEPAY-REF-FT... và SEPAY-<id>)
+    const existingLedger = await hasAnyGatewayTxAlias(conn, matchedAliases);
+    if (existingLedger) {
       await conn.rollback();
       return res.status(409).json({
         success: false,
         foundOnSepay: true,
         errorCode: 'DUPLICATE_SEPAY_TX_BLOCKED',
-        error: `Giao dịch ngân hàng ${gatewayTxId} đã được đối soát trước đó (${existingLedger[0].reconciliation_status}). Chặn xuất vé trùng!`
+        error: `Giao dịch ngân hàng ${existingLedger.gateway_tx_id} đã được đối soát trước đó (${existingLedger.reconciliation_status}). Chặn xuất vé trùng!`
       });
     }
 
@@ -1767,11 +1799,13 @@ router.post('/verify-sepay', authenticateToken, verifySepayRateLimiter, async (r
       success: true,
       foundOnSepay: true,
       recoveredFromWebhookCongestion: true,
-      message: `Đã đối chiếu trực tiếp SePay (${gatewayTxId}): Xác nhận tiền đã về! Vé ${ticketResult.ticket_code} vừa được ký số ECDSA P-256 và cấp phát.`,
+      message: `Đã đối chiếu trực tiếp SePay API ${sepayLookup.apiVersion || 'v2'} (${gatewayTxId}): Xác nhận tiền đã về! Vé ${ticketResult.ticket_code} vừa được ký số ECDSA P-256 và cấp phát.`,
       data: {
         orderCode: order.order_code,
         status: 'PAID',
         gatewayTxId,
+        sepayApiVersion: sepayLookup.apiVersion,
+        liveApiCalled: sepayLookup.liveApiCalled,
         sepayEndpoint: sepayLookup.endpointQueried,
         sepayTransaction: matchedTx,
         ticket: ticketResult
@@ -1894,14 +1928,12 @@ async function sweepSepayStatementForDroppedWebhooks() {
   const pulled = await pullRecentSepayTransactions({ accountNumber: BANK_ACCOUNT_NO, limit: 35 });
   for (const tx of pulled.transactions) {
     const amountIn = Number(tx.amount_in ?? tx.transferAmount ?? 0);
-    if (amountIn <= 0 || tx.id == null) continue;
+    if (amountIn <= 0) continue;
 
-    const gatewayTxId = `SEPAY-${tx.id}`;
-    const [exists] = await pool.execute(
-      'SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1',
-      [gatewayTxId]
-    );
-    if (exists.length > 0) continue;
+    const { primaryId: gatewayTxId, aliasIds } = buildSepayGatewayTxIds(tx);
+    if (!gatewayTxId) continue;
+    const exists = await hasAnyGatewayTxAlias(pool, aliasIds);
+    if (exists) continue;
 
     const rawContent = String(tx.transaction_content || tx.content || '');
     const orderCode = extractOrderCodeFromContent(rawContent);

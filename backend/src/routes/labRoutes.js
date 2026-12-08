@@ -11,7 +11,12 @@ import { logSecurityEvent } from '../services/auditService.js';
 import { authenticateToken, getClientInfo } from '../middlewares/authMiddleware.js';
 import { ensureTlsCredentials } from '../services/tlsService.js';
 import { generateVietQrEmvco } from '../services/vietqrService.js';
-import { generateUniqueOrderCode } from '../services/sepayService.js';
+import {
+  generateUniqueOrderCode,
+  getWebhookFaultState,
+  setWebhookFaultState,
+  pullRecentSepayTransactions
+} from '../services/sepayService.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
@@ -530,8 +535,7 @@ router.post('/bruteforce-sim', async (req, res) => {
 
 /**
  * 6. POST /api/lab/create-sandbox-order
- * Tạo nhanh đơn hàng VietQR PENDING (có hỗ trợ kiểm chứng Idempotency-Key chống tạo đơn trùng)
- * để trình diễn kịch bản Nghẽn Webhook SePay -> Gọi API SePay Pull & Đối soát 3 bên ngay trên trình duyệt PC.
+ * Tạo đơn hàng VietQR PENDING thực tế (khóa dòng FOR UPDATE trừ kho ghế + kiểm chứng Idempotency-Key + trả mã VietQR thật để quét chuyển khoản)
  */
 router.post('/create-sandbox-order', authenticateToken, async (req, res) => {
   const { idempotencyKey } = req.body || {};
@@ -540,10 +544,11 @@ router.post('/create-sandbox-order', authenticateToken, async (req, res) => {
   const BANK_ACCOUNT_NO = process.env.BANK_ACCOUNT_NO || '0696961698888';
   const BANK_ACCOUNT_NAME = process.env.BANK_ACCOUNT_NAME || 'MB BANK';
 
+  const conn = await pool.getConnection();
   try {
     const cleanIdem = idempotencyKey ? String(idempotencyKey).trim().slice(0, 64) : null;
     if (cleanIdem) {
-      const [existing] = await pool.execute(
+      const [existing] = await conn.execute(
         `SELECT o.*, e.title as event_title
          FROM orders o JOIN events e ON o.event_id = e.id
          WHERE o.idempotency_key = ? AND o.user_id = ? LIMIT 1`,
@@ -562,21 +567,30 @@ router.post('/create-sandbox-order', authenticateToken, async (req, res) => {
             eventTitle: eo.event_title,
             amount: Number(eo.amount),
             status: eo.status,
+            bankId: BANK_ID,
+            bankAccountNo: BANK_ACCOUNT_NO,
+            accountName: BANK_ACCOUNT_NAME,
+            transferContent: eo.transfer_content,
+            qrImageUrl: eo.qr_image_url,
             idempotencyKey: cleanIdem
           }
         });
       }
     }
 
-    const [events] = await pool.execute(
-      `SELECT id, title, ticket_price FROM events WHERE status IN ('UPCOMING', 'ONGOING') AND available_tickets > 0 ORDER BY start_time ASC LIMIT 1`
+    await conn.beginTransaction();
+    const [events] = await conn.execute(
+      `SELECT id, title, ticket_price, available_tickets FROM events
+       WHERE status IN ('UPCOMING', 'ONGOING') AND available_tickets > 0
+       ORDER BY ticket_price ASC, start_time ASC LIMIT 1 FOR UPDATE`
     );
     if (events.length === 0) {
-      return res.status(404).json({ success: false, error: 'Không có sự kiện đang mở bán để tạo đơn mẫu.' });
+      await conn.rollback();
+      return res.status(404).json({ success: false, error: 'Không có sự kiện đang mở bán để tạo đơn.' });
     }
     const ev = events[0];
     const orderId = uuidv4();
-    const orderCode = await generateUniqueOrderCode(pool);
+    const orderCode = await generateUniqueOrderCode(conn);
     const transferContent = `SECURE ${orderCode}`;
     const amount = Number(ev.ticket_price || 2000);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
@@ -588,18 +602,23 @@ router.post('/create-sandbox-order', authenticateToken, async (req, res) => {
     });
     const qrImageUrl = `https://img.vietqr.io/image/${BANK_ID}-${BANK_ACCOUNT_NO}-compact2.png?amount=${amount}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(BANK_ACCOUNT_NAME)}`;
 
-    await pool.execute(
+    await conn.execute(
+      'UPDATE events SET available_tickets = available_tickets - 1 WHERE id = ?',
+      [ev.id]
+    );
+    await conn.execute(
       `INSERT INTO orders (
         id, order_code, event_id, user_id, amount, status, payment_method,
         qr_image_url, transfer_content, expires_at, seat_zone, seat_number, idempotency_key
-      ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'VIETQR', ?, ?, ?, 'VIP-A', '18', ?)`,
+      ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'VIETQR', ?, ?, ?, 'GA', '18', ?)`,
       [orderId, orderCode, ev.id, req.user.id, amount, qrImageUrl, transferContent, expiresAt, cleanIdem]
     );
+    await conn.commit();
 
     return res.status(201).json({
       success: true,
       idempotentReplay: false,
-      message: `Đã tạo đơn VietQR #${orderCode} (${amount.toLocaleString('vi-VN')} ₫) ở trạng thái PENDING.`,
+      message: `Đã khóa ghế & tạo đơn VietQR thật #${orderCode} (${amount.toLocaleString('vi-VN')} ₫ · Nội dung: ${transferContent}).`,
       data: {
         orderId,
         orderCode,
@@ -607,15 +626,89 @@ router.post('/create-sandbox-order', authenticateToken, async (req, res) => {
         eventTitle: ev.title,
         amount,
         status: 'PENDING',
+        bankId: BANK_ID,
+        bankAccountNo: BANK_ACCOUNT_NO,
+        accountName: BANK_ACCOUNT_NAME,
         transferContent,
+        qrImageUrl,
         qrPayload,
+        expiresAt: expiresAt.toISOString(),
         idempotencyKey: cleanIdem
       }
     });
   } catch (err) {
+    await conn.rollback();
     console.error('[Lab] create-sandbox-order error:', err);
-    return res.status(500).json({ success: false, error: 'Lỗi tạo đơn thử nghiệm trên Lab.' });
+    return res.status(500).json({ success: false, error: 'Lỗi tạo đơn VietQR trên Lab.' });
+  } finally {
+    conn.release();
   }
+});
+
+/**
+ * 6b. GET /api/lab/sepay-live-status
+ * Kiểm tra trạng thái kết nối SePay Live API v2/v1, công tắc chặn Webhook 504 và (tùy chọn) lấy 5 giao dịch thật gần nhất
+ */
+router.get('/sepay-live-status', async (req, res) => {
+  const includeRecent = req.query.includeRecent === '1';
+  const BANK_ACCOUNT_NO = process.env.BANK_ACCOUNT_NO || '0696961698888';
+  const BANK_ID = process.env.BANK_ID || 'MBBank';
+  const faultState = getWebhookFaultState();
+
+  if (!includeRecent) {
+    return res.json({
+      success: true,
+      data: {
+        liveApiConfigured: Boolean((process.env.SEPAY_API_TOKEN || '').trim()),
+        bankId: BANK_ID,
+        bankAccountNo: BANK_ACCOUNT_NO,
+        faultState
+      }
+    });
+  }
+
+  const pulled = await pullRecentSepayTransactions({ accountNumber: BANK_ACCOUNT_NO, limit: 5 });
+  return res.json({
+    success: true,
+    data: {
+      liveApiConfigured: pulled.liveApiConfigured,
+      liveApiCalled: pulled.liveApiCalled,
+      apiVersion: pulled.apiVersion,
+      httpStatus: pulled.httpStatus,
+      endpointQueried: pulled.endpointQueried,
+      liveApiError: pulled.liveApiError,
+      bankId: BANK_ID,
+      bankAccountNo: BANK_ACCOUNT_NO,
+      faultState,
+      recentTransactions: (pulled.transactions || []).slice(0, 5)
+    }
+  });
+});
+
+/**
+ * 6c. POST /api/lab/webhook-fault
+ * Bật / Tắt công tắc mô phỏng Đứt cáp / Nghẽn Cổng nhận Webhook (/api/payment/sepay-webhook -> HTTP 504 Timeout)
+ */
+router.post('/webhook-fault', async (req, res) => {
+  const { dropWebhookTimeout } = req.body || {};
+  const { ip, userAgent } = getClientInfo(req);
+  const updated = setWebhookFaultState(Boolean(dropWebhookTimeout));
+
+  await logSecurityEvent({
+    action: updated.dropWebhookTimeout ? 'LAB_WEBHOOK_TIMEOUT_MODE_ENABLED' : 'LAB_WEBHOOK_TIMEOUT_MODE_DISABLED',
+    severity: updated.dropWebhookTimeout ? 'WARNING' : 'INFO',
+    ipAddress: ip,
+    userAgent,
+    details: updated
+  });
+
+  return res.json({
+    success: true,
+    message: updated.dropWebhookTimeout
+      ? 'Đã BẬT chế độ chặn cổng /api/payment/sepay-webhook (Trả HTTP 504 Timeout). Khi bạn quét QR chuyển khoản thật, SePay sẽ bị nghẽn Webhook để bạn test gọi SePay Live API v2 Pull!'
+      : 'Đã TẮT chế độ chặn cổng Webhook — Cổng /api/payment/sepay-webhook nhận thông báo tự động bình thường.',
+    data: updated
+  });
 });
 
 /**
