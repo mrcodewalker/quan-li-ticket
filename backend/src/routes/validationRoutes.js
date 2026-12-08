@@ -10,6 +10,7 @@ import {
   generateSecureNonce
 } from '../services/cryptoService.js';
 import { logSecurityEvent } from '../services/auditService.js';
+import { createUserNotification } from '../services/notificationService.js';
 
 const router = express.Router();
 
@@ -195,6 +196,14 @@ router.post('/validate-qr', authenticateToken, authorizeRoles('STAFF', 'ADMIN', 
 
     await conn.commit();
 
+    createUserNotification({
+      userId: ticket.current_owner_id,
+      type: 'CHECKIN',
+      title: `Check-in thành công: ${ticket.ticket_code}`,
+      message: `Vé sự kiện "${ticket.event_title}" đã được quét QR xác thực tại cổng lúc ${usedAt.toLocaleTimeString('vi-VN')}.`,
+      metadata: { ticketId: ticket.id, ticketCode: ticket.ticket_code, method: 'QR_ROTATING' }
+    }).catch(() => {});
+
     await logSecurityEvent({
       userId: req.user.id,
       action: 'TICKET_VALIDATED_SUCCESS',
@@ -366,6 +375,14 @@ router.post('/validate-nfc', authenticateToken, authorizeRoles('STAFF', 'ADMIN')
     );
 
     await conn.commit();
+
+    createUserNotification({
+      userId: ticket.current_owner_id,
+      type: 'CHECKIN',
+      title: `Check-in NFC thành công: ${ticket.ticket_code}`,
+      message: `Vé sự kiện "${ticket.event_title}" đã được xác thực chạm NFC HCE tại cổng.`,
+      metadata: { ticketId: ticket.id, ticketCode: ticket.ticket_code, method: 'NFC_HCE' }
+    }).catch(() => {});
 
     await logSecurityEvent({
       userId: req.user.id,

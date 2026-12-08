@@ -1,6 +1,9 @@
-    package com.example.quan_ly_ticket.ui.screens
+package com.example.quan_ly_ticket.ui.screens
 
-import com.example.quan_ly_ticket.security.SecurityDebugLog
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -13,6 +16,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,8 +27,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Https
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -35,7 +44,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -43,12 +55,19 @@ import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
 import com.example.quan_ly_ticket.data.local.EncryptedTicketVault
 import com.example.quan_ly_ticket.data.local.SecurePreferences
+import com.example.quan_ly_ticket.data.model.ApiResponse
 import com.example.quan_ly_ticket.data.model.BindDeviceRequest
+import com.example.quan_ly_ticket.data.model.LoginData
 import com.example.quan_ly_ticket.data.model.LoginRequest
+import com.example.quan_ly_ticket.data.model.OAuthAuthorizeRequest
+import com.example.quan_ly_ticket.data.model.OAuthTokenRequest
 import com.example.quan_ly_ticket.data.model.RegisterRequest
 import com.example.quan_ly_ticket.security.KeystoreManager
+import com.example.quan_ly_ticket.security.OAuthPkceHelper
+import com.example.quan_ly_ticket.security.SecurityDebugLog
 import com.example.quan_ly_ticket.ui.components.GlassCard
 import com.example.quan_ly_ticket.ui.theme.*
+import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +82,7 @@ fun LoginScreen(
     val scope = rememberCoroutineScope()
     val securePrefs = remember { SecurePreferences(context) }
     val ticketVault = remember { EncryptedTicketVault(context) }
+    val gson = remember { Gson() }
 
     var isRegisterMode by remember { mutableStateOf(false) }
     var fullName by remember { mutableStateOf("") }
@@ -73,68 +93,143 @@ fun LoginScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showServerDialog by remember { mutableStateOf(false) }
     var showEvaluatorSheet by remember { mutableStateOf(false) }
+    var showOAuthSheet by remember { mutableStateOf(false) }
     var serverHostInput by remember { mutableStateOf(ApiClient.baseUrl) }
 
-    suspend fun performLoginAndBind(loginEmail: String, loginPassword: String) {
-        val api = ApiClient.getService(context)
-        val res = api.login(LoginRequest(loginEmail, loginPassword))
-        if (res.isSuccessful && res.body()?.success == true && res.body()?.data != null) {
-            val loginData = res.body()!!.data!!
+    // CAPTCHA state (bắt buộc khi đăng ký mới, và kích hoạt thích ứng khi đăng nhập sai >= 2 lần)
+    var loginCaptchaRequired by remember { mutableStateOf(false) }
+    var captchaId by remember { mutableStateOf<String?>(null) }
+    var captchaBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var captchaAnswer by remember { mutableStateOf("") }
+    var isLoadingCaptcha by remember { mutableStateOf(false) }
 
-            val deviceBound = withContext(Dispatchers.IO) {
-                securePrefs.saveAuthTokens(
-                    accessToken = loginData.accessToken,
-                    refreshToken = loginData.refreshToken,
-                    expiresInSeconds = loginData.expiresIn
-                )
-                securePrefs.saveUser(
-                    id = loginData.user.id,
-                    email = loginData.user.email,
-                    fullName = loginData.user.fullName,
-                    role = loginData.user.role,
-                    phone = loginData.user.phone ?: "0988.765.432"
-                )
-                ticketVault.saveCustomerPiiEncrypted(
-                    EncryptedTicketVault.CustomerPiiRecord(
-                        userId = loginData.user.id,
-                        fullName = loginData.user.fullName,
-                        email = loginData.user.email,
-                        phone = loginData.user.phone ?: "0988.765.432",
-                        identityNumberMasked = "079204***889"
-                    )
-                )
-                val bound = try {
-                    val pubKeyBase64 = KeystoreManager.getDevicePublicKeyBase64()
-                    val bindResponse = api.bindDevice(BindDeviceRequest(pubKeyBase64))
-                    bindResponse.isSuccessful && bindResponse.body()?.success == true
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false
-                }
-                try {
-                    val pubRes = api.getServerPublicKey()
-                    if (pubRes.isSuccessful && pubRes.body()?.data?.publicKeyBase64 != null) {
-                        securePrefs.saveServerPublicKey(pubRes.body()!!.data!!.publicKeyBase64)
+    val showCaptchaWidget = isRegisterMode || loginCaptchaRequired
+
+    fun loadCaptchaChallenge() {
+        isLoadingCaptcha = true
+        captchaAnswer = ""
+        scope.launch {
+            try {
+                val res = ApiClient.getService(context).getCaptcha()
+                val capData = res.body()?.data
+                if (res.isSuccessful && capData != null) {
+                    captchaId = capData.captchaId
+                    val decodedBmp = withContext(Dispatchers.Default) {
+                        val bytes = Base64.decode(capData.imageBase64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     }
-                } catch (_: Exception) {
+                    captchaBitmap = decodedBmp
                 }
-                bound
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            } finally {
+                isLoadingCaptcha = false
             }
+        }
+    }
 
-            if (deviceBound) {
-                Toast.makeText(context, "Đăng nhập thành công!", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(
-                    context,
-                    "Đăng nhập thành công nhưng chưa đăng ký được khóa thiết bị. Hãy thử đăng nhập lại nếu không giữ được ghế.",
-                    Toast.LENGTH_LONG
-                ).show()
+    LaunchedEffect(showCaptchaWidget) {
+        if (showCaptchaWidget && captchaBitmap == null) {
+            loadCaptchaChallenge()
+        }
+    }
+
+    suspend fun finalizeAuthenticatedSession(loginData: LoginData) {
+        val api = ApiClient.getService(context)
+        val deviceBound = withContext(Dispatchers.IO) {
+            securePrefs.saveAuthTokens(
+                accessToken = loginData.accessToken,
+                refreshToken = loginData.refreshToken,
+                expiresInSeconds = loginData.expiresIn
+            )
+            securePrefs.saveUser(
+                id = loginData.user.id,
+                email = loginData.user.email,
+                fullName = loginData.user.fullName,
+                role = loginData.user.role,
+                phone = loginData.user.phone ?: "0988.765.432"
+            )
+            ticketVault.saveCustomerPiiEncrypted(
+                EncryptedTicketVault.CustomerPiiRecord(
+                    userId = loginData.user.id,
+                    fullName = loginData.user.fullName,
+                    email = loginData.user.email,
+                    phone = loginData.user.phone ?: "0988.765.432",
+                    identityNumberMasked = "079204***889"
+                )
+            )
+            val bound = try {
+                val pubKeyBase64 = KeystoreManager.getDevicePublicKeyBase64()
+                val bindResponse = api.bindDevice(BindDeviceRequest(pubKeyBase64))
+                bindResponse.isSuccessful && bindResponse.body()?.success == true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
             }
-            SecurityDebugLog.action(loginData.user.role, "session_start", "authenticated")
-            onLoginSuccess(loginData.user.role)
+            try {
+                val pubRes = api.getServerPublicKey()
+                if (pubRes.isSuccessful && pubRes.body()?.data?.publicKeyBase64 != null) {
+                    securePrefs.saveServerPublicKey(pubRes.body()!!.data!!.publicKeyBase64)
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                val tlsInfo = api.getTlsPinInfo()
+                tlsInfo.body()?.data?.spkiPinSha256?.takeIf { it.startsWith("sha256/") }?.let {
+                    securePrefs.saveDynamicTlsSpkiPin(it)
+                }
+            } catch (_: Exception) {
+            }
+            bound
+        }
+
+        if (deviceBound) {
+            Toast.makeText(context, "Đăng nhập thành công!", Toast.LENGTH_SHORT).show()
         } else {
-            errorMessage = res.body()?.error ?: "Đăng nhập thất bại (${res.code()})"
+            Toast.makeText(
+                context,
+                "Đăng nhập thành công nhưng chưa đăng ký được khóa thiết bị.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        SecurityDebugLog.action(loginData.user.role, "session_start", "authenticated")
+        onLoginSuccess(loginData.user.role)
+    }
+
+    suspend fun performLoginAndBind(
+        loginEmail: String,
+        loginPassword: String,
+        capId: String? = null,
+        capAns: String? = null
+    ) {
+        val api = ApiClient.getService(context)
+        val res = api.login(
+            LoginRequest(
+                email = loginEmail,
+                password = loginPassword,
+                captchaId = capId,
+                captchaAnswer = capAns
+            )
+        )
+        if (res.isSuccessful && res.body()?.success == true && res.body()?.data != null) {
+            loginCaptchaRequired = false
+            finalizeAuthenticatedSession(res.body()!!.data!!)
+        } else {
+            val errBodyStr = try { res.errorBody()?.string() } catch (_: Exception) { null }
+            val parsedErr = try {
+                errBodyStr?.let { gson.fromJson(it, ApiResponse::class.java) }
+            } catch (_: Exception) {
+                null
+            }
+            val needCap = res.body()?.requireCaptcha == true || parsedErr?.requireCaptcha == true
+            if (needCap) {
+                loginCaptchaRequired = true
+                loadCaptchaChallenge()
+            } else if (showCaptchaWidget) {
+                loadCaptchaChallenge()
+            }
+            errorMessage = parsedErr?.error ?: res.body()?.error ?: "Đăng nhập thất bại (${res.code()})"
         }
     }
 
@@ -142,18 +237,18 @@ fun LoginScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .padding(horizontal = 24.dp, vertical = 18.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // App Shield Badge with Gradient
             Box(
                 modifier = Modifier
-                    .size(76.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(22.dp))
                     .background(
                         Brush.linearGradient(
                             colors = listOf(PrimaryNavy, PrimaryBlue)
@@ -161,7 +256,7 @@ fun LoginScreen(
                     )
                     .shadow(
                         elevation = 14.dp,
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(22.dp),
                         ambientColor = Color(0x33203E9A),
                         spotColor = Color(0x33203E9A)
                     ),
@@ -171,15 +266,15 @@ fun LoginScreen(
                     imageVector = Icons.Default.Shield,
                     contentDescription = "SecureTicket",
                     tint = Color.White,
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(36.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Text(
                 text = "SecureTicket",
-                fontSize = 28.sp,
+                fontSize = 27.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.5).sp,
                 color = TextDark
@@ -189,10 +284,10 @@ fun LoginScreen(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = TextMuted,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 3.dp)
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Security Architecture Pill
             Surface(
@@ -212,7 +307,7 @@ fun LoginScreen(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "Vé điện tử chính chủ · Chống giả mạo & Chuyển nhượng an toàn",
+                        text = "OAuth 2.0 PKCE · Dual-JWT · ECDSA P-256 · TLS Pinning",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = PrimaryNavy
@@ -220,7 +315,7 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Login Glass Form Card
             GlassCard(
@@ -230,7 +325,7 @@ fun LoginScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(22.dp)
+                        .padding(20.dp)
                         .animateContentSize(
                             animationSpec = spring(
                                 dampingRatio = 0.85f,
@@ -244,8 +339,8 @@ fun LoginScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isRegisterMode) "Đăng ký tài khoản" else "Đăng nhập an toàn",
-                            fontSize = 18.sp,
+                            text = if (isRegisterMode) "Đăng ký tài khoản khán giả" else "Đăng nhập an toàn",
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = TextDark
                         )
@@ -306,9 +401,12 @@ fun LoginScreen(
                                         ) {
                                             isRegisterMode = reg
                                             errorMessage = null
-                                            if (reg && email == "customer@secureticket.com") {
-                                                email = ""
-                                                password = ""
+                                            if (reg) {
+                                                if (email == "customer@secureticket.com") {
+                                                    email = ""
+                                                    password = ""
+                                                }
+                                                loadCaptchaChallenge()
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -344,7 +442,7 @@ fun LoginScreen(
                             OutlinedTextField(
                                 value = phone,
                                 onValueChange = { phone = it },
-                                label = { Text("Số điện thoại", fontSize = 12.sp) },
+                                label = { Text("Số điện thoại (Mã hóa AES-256-GCM)", fontSize = 12.sp) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp)
@@ -356,23 +454,86 @@ fun LoginScreen(
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it },
-                        label = { Text("Email khách hàng / nhân viên", fontSize = 12.sp) },
+                        label = { Text("Email khán giả / nhân viên", fontSize = 12.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("Mật khẩu", fontSize = 12.sp) },
+                        label = { Text("Mật khẩu (>= 8 ký tự)", fontSize = 12.sp) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     )
+
+                    // Hình ảnh CAPTCHA chống Bot tự động (bắt buộc khi đăng ký hoặc khi đăng nhập sai >= 2 lần)
+                    AnimatedVisibility(
+                        visible = showCaptchaWidget,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(modifier = Modifier.padding(top = 12.dp)) {
+                            Text(
+                                text = "XÁC THỰC CHỐNG BOT (CAPTCHA PNG DÙNG 1 LẦN)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = PrimaryNavy
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(54.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFFF1F5F9))
+                                        .border(1.dp, BorderLight, RoundedCornerShape(12.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isLoadingCaptcha) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    } else if (captchaBitmap != null) {
+                                        Image(
+                                            bitmap = captchaBitmap!!.asImageBitmap(),
+                                            contentDescription = "CAPTCHA",
+                                            contentScale = ContentScale.FillBounds,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text("Chạm tải mã CAPTCHA", fontSize = 11.sp, color = TextMuted)
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { loadCaptchaChallenge() },
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(InfoBg)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Đổi mã CAPTCHA", tint = PrimaryBlue)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = captchaAnswer,
+                                onValueChange = { captchaAnswer = it.uppercase().take(6) },
+                                label = { Text("Nhập 5 ký tự trong ảnh CAPTCHA", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                        }
+                    }
 
                     if (errorMessage != null) {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -391,7 +552,7 @@ fun LoginScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
                     Button(
                         onClick = {
@@ -400,8 +561,12 @@ fun LoginScreen(
                             scope.launch {
                                 try {
                                     if (isRegisterMode) {
-                                        if (fullName.isBlank() || email.isBlank() || password.length < 6) {
-                                            errorMessage = "Vui lòng nhập đầy đủ Họ tên, Email và Mật khẩu (>= 6 ký tự)."
+                                        if (fullName.isBlank() || email.isBlank() || password.length < 8) {
+                                            errorMessage = "Vui lòng nhập đầy đủ Họ tên, Email và Mật khẩu (>= 8 ký tự)."
+                                            return@launch
+                                        }
+                                        if (captchaId.isNullOrBlank() || captchaAnswer.isBlank()) {
+                                            errorMessage = "Vui lòng nhập mã xác thực CAPTCHA trong hình."
                                             return@launch
                                         }
                                         val api = ApiClient.getService(context)
@@ -410,16 +575,26 @@ fun LoginScreen(
                                                 email = email.trim(),
                                                 password = password,
                                                 fullName = fullName.trim(),
-                                                phone = phone.trim().ifBlank { null }
+                                                phone = phone.trim().ifBlank { null },
+                                                captchaId = captchaId!!,
+                                                captchaAnswer = captchaAnswer.trim()
                                             )
                                         )
                                         if (regRes.isSuccessful && regRes.body()?.success == true) {
                                             performLoginAndBind(email.trim(), password)
                                         } else {
-                                            errorMessage = regRes.body()?.error ?: "Đăng ký thất bại (${regRes.code()})"
+                                            val rawErr = try { regRes.errorBody()?.string() } catch (_: Exception) { null }
+                                            val parsed = try { rawErr?.let { gson.fromJson(it, ApiResponse::class.java) } } catch (_: Exception) { null }
+                                            errorMessage = parsed?.error ?: regRes.body()?.error ?: "Đăng ký thất bại (${regRes.code()})"
+                                            loadCaptchaChallenge()
                                         }
                                     } else {
-                                        performLoginAndBind(email.trim(), password)
+                                        performLoginAndBind(
+                                            loginEmail = email.trim(),
+                                            loginPassword = password,
+                                            capId = if (loginCaptchaRequired) captchaId else null,
+                                            capAns = if (loginCaptchaRequired) captchaAnswer.trim() else null
+                                        )
                                     }
                                 } catch (e: Exception) {
                                     if (e is kotlinx.coroutines.CancellationException) throw e
@@ -440,22 +615,50 @@ fun LoginScreen(
                             CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp))
                         } else {
                             Text(
-                                text = if (isRegisterMode) "Đăng ký tài khoản" else "Đăng nhập",
+                                text = if (isRegisterMode) "Xác thực CAPTCHA & Đăng ký" else "Đăng nhập",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    // Nút Đăng nhập bằng OAuth 2.0 + PKCE (S256)
+                    if (!isRegisterMode) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { showOAuthSheet = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, InfoBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFFF8FAFC))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccountCircle,
+                                contentDescription = null,
+                                tint = PrimaryNavy,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Đăng nhập bằng OAuth 2.0 (Google / PKCE)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = PrimaryNavy
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Discreet Evaluator Role Switcher Chip (opens ModalBottomSheet)
+            // Discreet Evaluator Role Switcher Chip
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = Color(0xFFF1F5F9),
-                border = androidx.compose.foundation.BorderStroke(1.dp, BorderLight),
+                border = BorderStroke(1.dp, BorderLight),
                 onClick = { showEvaluatorSheet = true }
             ) {
                 Text(
@@ -467,9 +670,9 @@ fun LoginScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Biometric quick auth & Server config button
+            // Biometric quick auth & Server / TLS Pinning config button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -487,61 +690,351 @@ fun LoginScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Mở khóa bằng Vân tay / PIN máy",
+                        text = "Mở khóa Vân tay / PIN",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = PrimaryBlue
                     )
                 }
 
-                IconButton(onClick = { showServerDialog = true }) {
+                TextButton(onClick = {
+                    serverHostInput = ApiClient.baseUrl
+                    showServerDialog = true
+                }) {
                     Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Cấu hình Server",
-                        tint = TextMuted
+                        imageVector = if (ApiClient.baseUrl.startsWith("https://")) Icons.Default.Https else Icons.Default.Settings,
+                        contentDescription = "Cấu hình Server & TLS Pinning",
+                        tint = if (ApiClient.baseUrl.startsWith("https://")) SuccessFg else TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (ApiClient.baseUrl.startsWith("https://")) "TLS Pinned" else "Server / TLS",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (ApiClient.baseUrl.startsWith("https://")) SuccessFg else TextMuted
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 
+    // Hộp thoại Cấu hình Máy chủ & Kiểm chứng Ghim chứng chỉ TLS (SPKI SHA-256)
     if (showServerDialog) {
+        var tlsProbeStatus by remember { mutableStateOf<ApiClient.TlsProbeResult?>(null) }
+        var isProbingTls by remember { mutableStateOf(false) }
+
         AlertDialog(
             onDismissRequest = { showServerDialog = false },
-            title = { Text("Địa chỉ Máy chủ (Backend)", fontWeight = FontWeight.Bold) },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text("Máy chủ & Ghim chứng chỉ TLS", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+            },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Nhập URL Backend (VD: http://42.96.5.186:5000/ cho VPS Cloud hoặc http://10.0.2.2:5000/ cho máy ảo local):",
-                        fontSize = 13.sp
+                        "Chọn nhanh chế độ HTTP (port 5000) hoặc HTTPS có Ghim chứng chỉ SPKI SHA-256 (port 5443):",
+                        fontSize = 11.5.sp,
+                        color = TextMuted
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { serverHostInput = "https://42.96.5.186:5443/" },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("HTTPS VPS", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { serverHostInput = "https://10.0.2.2:5443/" },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("HTTPS Máy ảo", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { serverHostInput = "http://42.96.5.186:5000/" },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("HTTP 5000", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
                     OutlinedTextField(
                         value = serverHostInput,
                         onValueChange = { serverHostInput = it },
+                        label = { Text("Base URL", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     )
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFF8FAFC),
+                        border = BorderStroke(1.dp, BorderLight),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("SPKI SHA-256 Pin đang ghim:", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = PrimaryNavy)
+                            Text(
+                                text = ApiClient.PRIMARY_SERVER_SPKI_PIN,
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = TextMuted
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = {
+                                isProbingTls = true
+                                scope.launch {
+                                    tlsProbeStatus = withContext(Dispatchers.IO) {
+                                        ApiClient.verifyTlsPinningProbe(context, serverHostInput.trim(), simulateMitmWrongPin = false)
+                                    }
+                                    isProbingTls = false
+                                }
+                            },
+                            enabled = !isProbingTls,
+                            colors = ButtonDefaults.buttonColors(containerColor = SuccessFg),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Test TLS Pin", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                isProbingTls = true
+                                scope.launch {
+                                    tlsProbeStatus = withContext(Dispatchers.IO) {
+                                        ApiClient.verifyTlsPinningProbe(context, serverHostInput.trim(), simulateMitmWrongPin = true)
+                                    }
+                                    isProbingTls = false
+                                }
+                            },
+                            enabled = !isProbingTls,
+                            border = BorderStroke(1.dp, DangerBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Giả lập MITM", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = DangerFg)
+                        }
+                    }
+
+                    tlsProbeStatus?.let { probe ->
+                        val okOrBlocked = probe.success || probe.mitmBlocked
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (okOrBlocked) SuccessBg else DangerBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = probe.message,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (okOrBlocked) SuccessFg else DangerFg,
+                                modifier = Modifier.padding(9.dp)
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     ApiClient.updateBaseUrl(serverHostInput.trim(), context)
                     showServerDialog = false
-                    Toast.makeText(context, "Đã cập nhật máy chủ!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Đã lưu cấu hình máy chủ!", Toast.LENGTH_SHORT).show()
                 }) {
-                    Text("Lưu")
+                    Text("Lưu URL")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showServerDialog = false }) {
-                    Text("Hủy")
+                    Text("Đóng")
                 }
             }
         )
+    }
+
+    // Bottom Sheet Ủy quyền OAuth 2.0 + PKCE (RFC 6749 & RFC 7636 S256)
+    if (showOAuthSheet) {
+        val pkceSession = remember { OAuthPkceHelper.startNewPkceSession() }
+        var oauthEmail by remember { mutableStateOf("customer@secureticket.com") }
+        var oauthName by remember { mutableStateOf("Nguyễn Minh Anh (Google SSO)") }
+        var isOAuthRunning by remember { mutableStateOf(false) }
+        var oauthError by remember { mutableStateOf<String?>(null) }
+
+        ModalBottomSheet(
+            onDismissRequest = { if (!isOAuthRunning) showOAuthSheet = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                Surface(shape = RoundedCornerShape(8.dp), color = InfoBg) {
+                    Text(
+                        text = "OAuth 2.0 Authorization Code + PKCE (S256)",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = PrimaryBlue,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = "Đăng nhập Google / SSO Ủy quyền",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextDark
+                )
+                Text(
+                    text = "Ứng dụng sinh ngẫu nhiên code_verifier (32 bytes), gửi băm SHA-256 code_challenge để nhận Authorization Code dùng 1 lần, sau đó đổi sang cặp JWT.",
+                    fontSize = 11.sp,
+                    color = TextMuted
+                )
+
+                OutlinedTextField(
+                    value = oauthEmail,
+                    onValueChange = { oauthEmail = it },
+                    label = { Text("Tài khoản Google / SSO Email") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                OutlinedTextField(
+                    value = oauthName,
+                    onValueChange = { oauthName = it },
+                    label = { Text("Tên hiển thị OpenID Profile") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, BorderLight),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "PKCE S256 Challenge: ${pkceSession.codeChallenge.take(28)}...",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = PrimaryNavy
+                        )
+                        Text(
+                            text = "CSRF State: ${pkceSession.state} · Redirect: ${OAuthPkceHelper.REDIRECT_URI}",
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = TextMuted
+                        )
+                    }
+                }
+
+                if (oauthError != null) {
+                    Text(oauthError!!, fontSize = 11.sp, color = DangerFg, fontWeight = FontWeight.SemiBold)
+                }
+
+                Button(
+                    onClick = {
+                        if (oauthEmail.isBlank()) {
+                            oauthError = "Vui lòng nhập email tài khoản Google / SSO."
+                            return@Button
+                        }
+                        isOAuthRunning = true
+                        oauthError = null
+                        scope.launch {
+                            try {
+                                val api = ApiClient.getService(context)
+                                // Bước 1: Xin cấp Authorization Code gắn với PKCE code_challenge (S256)
+                                val authRes = api.authorizeOAuthPkce(
+                                    OAuthAuthorizeRequest(
+                                        email = oauthEmail.trim(),
+                                        fullName = oauthName.trim().ifBlank { null },
+                                        clientId = OAuthPkceHelper.CLIENT_ID,
+                                        redirectUri = OAuthPkceHelper.REDIRECT_URI,
+                                        codeChallenge = pkceSession.codeChallenge,
+                                        codeChallengeMethod = pkceSession.codeChallengeMethod,
+                                        state = pkceSession.state
+                                    )
+                                )
+                                val authData = authRes.body()?.data
+                                if (!authRes.isSuccessful || authData == null) {
+                                    oauthError = authRes.body()?.error ?: "Ủy quyền OAuth 2.0 thất bại (${authRes.code()})"
+                                    return@launch
+                                }
+                                if (authData.state != pkceSession.state) {
+                                    oauthError = "Cảnh báo CSRF: Tham số state trả về không khớp!"
+                                    return@launch
+                                }
+
+                                // Bước 2: Đổi Authorization Code + code_verifier lấy cặp Dual-Token JWT & OIDC idToken
+                                val tokenRes = api.exchangeOAuthToken(
+                                    OAuthTokenRequest(
+                                        grantType = "authorization_code",
+                                        code = authData.authorizationCode,
+                                        codeVerifier = pkceSession.codeVerifier,
+                                        clientId = OAuthPkceHelper.CLIENT_ID,
+                                        redirectUri = OAuthPkceHelper.REDIRECT_URI
+                                    )
+                                )
+                                val loginData = tokenRes.body()?.data
+                                if (tokenRes.isSuccessful && tokenRes.body()?.success == true && loginData != null) {
+                                    showOAuthSheet = false
+                                    finalizeAuthenticatedSession(loginData)
+                                } else {
+                                    oauthError = tokenRes.body()?.error ?: "Đổi OAuth 2.0 Token thất bại"
+                                }
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                oauthError = "Lỗi kết nối: ${e.message}"
+                            } finally {
+                                isOAuthRunning = false
+                            }
+                        }
+                    },
+                    enabled = !isOAuthRunning,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                ) {
+                    if (isOAuthRunning) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp))
+                    } else {
+                        Text("Ủy quyền OAuth 2.0 + PKCE & Đăng nhập", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val uri = OAuthPkceHelper.buildBrowserAuthorizeUri(ApiClient.baseUrl, oauthEmail.trim())
+                        showOAuthSheet = false
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    },
+                    enabled = !isOAuthRunning,
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Mở trang Consent trên Trình duyệt (Deep Link)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 
     if (showEvaluatorSheet) {
@@ -594,7 +1087,7 @@ fun LoginScreen(
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = Color(0xFFF8FAFC),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, BorderLight),
+                        border = BorderStroke(1.dp, BorderLight),
                         onClick = {
                             isRegisterMode = false
                             email = personaEmail

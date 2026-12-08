@@ -145,11 +145,11 @@
     .controls-col { display: flex; flex-direction: column; gap: 14px; }
 
     .pillar-bar {
-      display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px;
+      display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px;
       background: var(--bg-panel); padding: 5px;
       border-radius: 12px; border: 1px solid var(--border);
     }
-    @media (max-width: 720px) { .pillar-bar { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 720px) { .pillar-bar { grid-template-columns: repeat(3, 1fr); } }
 
     .pillar-tab {
       background: transparent; color: var(--text-muted);
@@ -825,6 +825,7 @@
         <button class="pillar-tab" data-pillar="DATA">1. Mật mã &amp; Dữ liệu</button>
         <button class="pillar-tab" data-pillar="AUTH">2. Xác thực &amp; NFC</button>
         <button class="pillar-tab" data-pillar="RBAC">3. Phân quyền RBAC</button>
+        <button class="pillar-tab" data-pillar="FIN_TLS">4. SePay · TLS · OAuth</button>
       </div>
 
       <!-- ==================== MODULE 1: LIVE MOBILE TWIN & MULTI-ROLE SYNC ==================== -->
@@ -1186,6 +1187,72 @@
           <button id="btnAtkProtoPollution" class="btn btn-danger">☣️ Tấn công Prototype Pollution (__proto__ → 400)</button>
           <button id="btnQuotaCheck" class="btn btn-secondary">📏 Hạn mức Chống Đầu cơ (Max 6)</button>
           <button id="btnAuditLogs" class="btn btn-purple">📡 Tải Nhật ký Kiểm toán SIEM</button>
+        </div>
+      </div>
+
+      <!-- ==================== MODULE 5: SEPAY CONGESTED WEBHOOK PULL, 3-WAY RECONCILIATION, TLS PINNING, OAUTH2 PKCE & CAPTCHA ==================== -->
+      <div class="panel-card" data-section="ALL FIN_TLS DATA AUTH">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">5. Xử lý Nghẽn Webhook SePay (API Pull), Chống Giao dịch Trùng, Đối soát 3 Bên, TLS Pinning &amp; OAuth 2.0 PKCE</h2>
+            <p class="card-desc">Mô phỏng thực tế sự cố tiền đã về tài khoản ngân hàng nhưng nghẽn thông báo Webhook → Chủ động gọi API SePay Pull khôi phục vé, chặn giao dịch trùng, đối soát lệch tiền, ghim chứng chỉ TLS SPKI và bắt tay OAuth 2.0 PKCE.</p>
+          </div>
+          <span class="pillar-tag tag-data">SEPAY PULL &amp; TLS</span>
+        </div>
+
+        <!-- 5A: SePay Congested Webhook Recovery + Anti-Duplicate + 3-Way Reconciliation -->
+        <div class="workbench" style="border-color:rgba(16,185,129,0.45);">
+          <div class="wb-title">
+            <span>🏦 5A. Nghẽn Thông báo Webhook SePay (Tiền Đã Về Mà Chưa Báo) → Chủ động Gọi API SePay Pull &amp; Đối soát 3 Bên</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="sepayPullOrderInput">Mã đơn hàng VietQR (Tự lấy từ App hoặc bấm Bước 1 tạo mới)</label>
+              <input id="sepayPullOrderInput" class="mono" placeholder="VD: 682914 (Tự động điền khi tạo đơn)" />
+            </div>
+            <div style="display:flex; align-items:end; gap:6px;">
+              <button id="btnCreateSandboxOrder" class="btn btn-secondary" style="flex:1;">🆕 1. Tạo Đơn PENDING Mới</button>
+              <button id="btnSyncAppOrderToSepay" class="btn btn-cyan" style="padding:7.5px 10px;" title="Lấy đơn PENDING vừa mở trên App Android">📱 Lấy Đơn App</button>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="btnSimWebhookCongested" class="btn btn-amber">💸 2. Khách Đã CK Về SePay Nhưng Nghẽn Webhook (Đơn Vẫn PENDING!)</button>
+            <button id="btnCallSepayPullVerify" class="btn btn-emerald">🔍 3. Gọi API SePay Pull (/verify-sepay) → Khôi phục &amp; Xuất Vé ECDSA!</button>
+          </div>
+          <div class="btn-row">
+            <button id="btnTestIdempotentDuplicate" class="btn btn-danger">🔁 4. Bắn Trùng Giao dịch (Idempotency-Key &amp; Mã GD SePay Trùng → Chặn Xuất 2 Vé)</button>
+            <button id="btnSimUnderpaidReconcile" class="btn btn-purple">⚠️ 5. Khách CK Thiếu Tiền (1.000đ/2.000đ) &amp; Chạy Đối Soát Sổ Cái 3 Bên</button>
+          </div>
+          <div id="sepayPullVerdictBox" class="verdict-banner verdict-ok hidden"></div>
+        </div>
+
+        <!-- 5B: TLS Certificate Pinning (SPKI SHA-256) -->
+        <div class="workbench">
+          <div class="wb-title">
+            <span>🔒 5B. Ghim Chứng chỉ TLS (SPKI SHA-256 Pinning) &amp; Chặn Nghe lén Burp Suite MITM Proxy</span>
+          </div>
+          <div class="btn-row">
+            <button id="btnTlsPinValid" class="btn btn-emerald">✅ Bắt tay HTTPS TLS 1.3 Khớp Mã Ghim SPKI SHA-256 (PASS)</button>
+            <button id="btnTlsPinMitmBlock" class="btn btn-danger">🕵️ Hacker Chèn Chứng chỉ Burp Suite MITM (Sai SPKI → Ngắt Socket!)</button>
+          </div>
+          <div id="tlsPinVerdictBox" class="verdict-banner verdict-ok hidden"></div>
+        </div>
+
+        <!-- 5C: OAuth 2.0 + PKCE (S256), Single-Use PNG CAPTCHA & Staff RBAC Escalation Guard -->
+        <div class="workbench">
+          <div class="wb-title">
+            <span>🔑 5C. Xác thực OAuth 2.0 + PKCE (S256), Thử thách Ảnh CAPTCHA PNG &amp; Chặn Tự Nâng Quyền STAFF/ADMIN</span>
+          </div>
+          <div class="btn-row">
+            <button id="btnOAuthPkceValid" class="btn btn-cyan">🔑 Bắt tay OAuth 2.0 + PKCE (S256) Hợp lệ (Code → Dual-JWT)</button>
+            <button id="btnOAuthPkceIntercept" class="btn btn-danger">🕵️ Hacker Đánh cắp OAuth Auth Code (Sai code_verifier → Chặn 401)</button>
+            <button id="btnCaptchaAndRoleGuard" class="btn btn-amber">🤖 Sinh Ảnh CAPTCHA PNG Thật &amp; Chặn Đăng ký role=ADMIN (403)</button>
+          </div>
+          <div id="labCaptchaWrap" class="hidden" style="display:flex; align-items:center; gap:12px; background:#071022; border:1px solid var(--border); border-radius:9px; padding:8px 11px;">
+            <img id="labCaptchaImg" alt="CAPTCHA PNG" style="height:48px; width:144px; border-radius:7px; border:1px solid var(--border-bright); background:#fff;" />
+            <div id="labCaptchaMeta" style="font-size:10.5px; color:#cbd5e1; font-family:Consolas,monospace;"></div>
+          </div>
+          <div id="oauthCaptchaVerdictBox" class="verdict-banner verdict-ok hidden"></div>
         </div>
       </div>
 

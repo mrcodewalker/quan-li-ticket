@@ -1,7 +1,11 @@
 package com.example.quan_ly_ticket.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +20,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EventSeat
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -26,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -148,6 +155,29 @@ fun EventBookingScreen(
     var selectedZoneCode by remember(event.id) { mutableStateOf("VIP-A") }
     var requestedSeat by remember(event.id) { mutableStateOf<String?>(null) }
     var queuedBooking by remember(event.id) { mutableStateOf<QueuedBooking?>(null) }
+    var pendingCaptchaRetry by remember { mutableStateOf<Triple<String?, String, String>?>(null) }
+    var bookingCaptchaId by remember { mutableStateOf<String?>(null) }
+    var bookingCaptchaBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var bookingCaptchaAnswer by remember { mutableStateOf("") }
+
+    fun refreshBookingCaptcha() {
+        bookingCaptchaAnswer = ""
+        scope.launch {
+            try {
+                val capRes = ApiClient.getService(context).getCaptcha()
+                val cap = capRes.body()?.data
+                if (capRes.isSuccessful && cap != null) {
+                    bookingCaptchaId = cap.captchaId
+                    bookingCaptchaBmp = withContext(Dispatchers.Default) {
+                        val bytes = Base64.decode(cap.imageBase64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            }
+        }
+    }
 
     val activeZone = zones.firstOrNull { it.code == selectedZoneCode } ?: zones.first()
     val activeSeats = activeZone.seatNumbers.orEmpty()
@@ -206,7 +236,13 @@ fun EventBookingScreen(
         loadContext()
     }
 
-    fun submitBookingOrder(passToken: String?, zoneCode: String, seatNumber: String) {
+    fun submitBookingOrder(
+        passToken: String?,
+        zoneCode: String,
+        seatNumber: String,
+        capId: String? = null,
+        capAns: String? = null
+    ) {
         isSubmitting = true
         errorBanner = null
         scope.launch {
@@ -214,6 +250,8 @@ fun EventBookingScreen(
                 // Always generate a fresh clientNonce, timestamp (seconds), and TEE signature per attempt
                 val clientNonce = UUID.randomUUID().toString().replace("-", "")
                 val timestamp = System.currentTimeMillis() / 1000L
+                val minuteSlot = timestamp / 60L
+                val idempotencyKey = "ORD_${event.id.take(12)}_${zoneCode}_${seatNumber}_$minuteSlot"
                 val deviceSig = withContext(Dispatchers.Default) {
                     KeystoreManager.signBuyPayload(event.id, clientNonce, timestamp)
                 }
@@ -230,10 +268,14 @@ fun EventBookingScreen(
                         timestamp = timestamp,
                         deviceSignature = deviceSig,
                         seatZone = zoneCode,
-                        seatNumber = seatNumber
+                        seatNumber = seatNumber,
+                        idempotencyKey = idempotencyKey,
+                        captchaId = capId,
+                        captchaAnswer = capAns
                     )
                 )
                 if (res.isSuccessful && res.body()?.success == true && res.body()?.data != null) {
+                    pendingCaptchaRetry = null
                     onProceedToPayment(res.body()!!.data!!)
                 } else {
                     val rawErr = res.errorBody()?.string()
@@ -242,12 +284,17 @@ fun EventBookingScreen(
                     } catch (_: Exception) {
                         null
                     }
-                    val errorCode = bookingError?.optString("errorCode")
+                    val errorCode = bookingError?.optString("errorCode") ?: res.body()?.errorCode
+                    if (errorCode == "CAPTCHA_REQUIRED" || bookingError?.optBoolean("requireCaptcha") == true) {
+                        pendingCaptchaRetry = Triple(passToken, zoneCode, seatNumber)
+                        refreshBookingCaptcha()
+                    }
                     val securityOutcome = when (errorCode) {
                         "BUY_INVALID_DEVICE_SIGNATURE" -> "device_signature_mismatch"
                         "BUY_REPLAY_NONCE_BLOCKED" -> "replay_blocked"
                         "BOT_BUY_ATTEMPT_BLOCKED" -> "device_proof_missing"
                         "ANTI_SCALPING_QUOTA_EXCEEDED" -> "quota_exceeded"
+                        "CAPTCHA_REQUIRED" -> "adaptive_captcha_triggered"
                         else -> null
                     }
                     if (securityOutcome != null) {
@@ -746,6 +793,81 @@ fun EventBookingScreen(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Rời hàng đợi", color = DangerFg, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    pendingCaptchaRetry?.let { (passTok, zCode, sNum) ->
+        AlertDialog(
+            onDismissRequest = { pendingCaptchaRetry = null },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text("Xác thực chống Bot (CAPTCHA)", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = TextDark)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Hệ thống phát hiện tần suất giữ ghế cao. Vui lòng nhập 5 ký tự trong ảnh để khóa ghế $zCode · $sNum:",
+                        fontSize = 12.sp,
+                        color = TextMuted
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFF1F5F9))
+                                .border(1.dp, BorderLight, RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (bookingCaptchaBmp != null) {
+                                Image(
+                                    bitmap = bookingCaptchaBmp!!.asImageBitmap(),
+                                    contentDescription = "CAPTCHA",
+                                    contentScale = ContentScale.FillBounds,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                        IconButton(onClick = { refreshBookingCaptcha() }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Đổi mã", tint = PrimaryBlue)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = bookingCaptchaAnswer,
+                        onValueChange = { bookingCaptchaAnswer = it.uppercase().take(6) },
+                        label = { Text("Mã CAPTCHA") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCaptchaRetry = null }) {
+                    Text("Hủy", color = TextMuted)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (!bookingCaptchaId.isNullOrBlank() && bookingCaptchaAnswer.isNotBlank()) {
+                            submitBookingOrder(passTok, zCode, sNum, bookingCaptchaId, bookingCaptchaAnswer.trim())
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Xác nhận giữ ghế", fontWeight = FontWeight.Bold)
                 }
             }
         )

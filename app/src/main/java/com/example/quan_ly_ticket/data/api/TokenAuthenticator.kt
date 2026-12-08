@@ -56,13 +56,15 @@ class TokenAuthenticator(
         }
 
         return try {
-            val refreshClient = OkHttpClient.Builder()
+            val currentBaseUrl = baseUrlProvider()
+            val refreshClientBuilder = OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
-                .build()
+            ApiClient.applyTlsPinning(refreshClientBuilder, context.applicationContext, currentBaseUrl)
+            val refreshClient = refreshClientBuilder.build()
 
             val refreshRetrofit = Retrofit.Builder()
-                .baseUrl(baseUrlProvider())
+                .baseUrl(currentBaseUrl)
                 .client(refreshClient)
                 .addConverterFactory(GsonConverterFactory.create())
                 .build()

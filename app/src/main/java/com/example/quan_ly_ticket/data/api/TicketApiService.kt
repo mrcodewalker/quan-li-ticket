@@ -11,7 +11,10 @@ internal annotation class SecurityAction(val name: String)
 
 interface TicketApiService {
 
-    // --- Authentication & Dual-Token Rotation ---
+    // --- Authentication, CAPTCHA, OAuth 2.0 PKCE & Account Management ---
+    @GET("api/auth/captcha")
+    suspend fun getCaptcha(): Response<ApiResponse<CaptchaChallengeData>>
+
     @SecurityAction("account_register")
     @POST("api/auth/register")
     suspend fun register(@Body request: RegisterRequest): Response<ApiResponse<User>>
@@ -19,6 +22,14 @@ interface TicketApiService {
     @SecurityAction("login")
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequest): Response<ApiResponse<LoginData>>
+
+    @SecurityAction("oauth2_authorize")
+    @POST("api/auth/oauth/authorize")
+    suspend fun authorizeOAuthPkce(@Body request: OAuthAuthorizeRequest): Response<ApiResponse<OAuthAuthorizeData>>
+
+    @SecurityAction("oauth2_token_exchange")
+    @POST("api/auth/oauth/token")
+    suspend fun exchangeOAuthToken(@Body request: OAuthTokenRequest): Response<ApiResponse<LoginData>>
 
     @SecurityAction("token_refresh")
     @POST("api/auth/refresh")
@@ -38,6 +49,29 @@ interface TicketApiService {
     @SecurityAction("profile_read")
     @GET("api/auth/profile")
     suspend fun getProfile(): Response<ApiResponse<User>>
+
+    @SecurityAction("profile_update")
+    @PUT("api/auth/profile")
+    suspend fun updateProfile(@Body request: UpdateProfileRequest): Response<ApiResponse<Any>>
+
+    @SecurityAction("password_change")
+    @POST("api/auth/change-password")
+    suspend fun changePassword(@Body request: ChangePasswordRequest): Response<ApiResponse<Any>>
+
+    @SecurityAction("accounts_list")
+    @GET("api/auth/accounts")
+    suspend fun getManagedAccounts(@Query("role") role: String = "ALL"): Response<ApiResponse<AccountsListData>>
+
+    @SecurityAction("staff_create")
+    @POST("api/auth/staff")
+    suspend fun createStaffAccount(@Body request: CreateStaffRequest): Response<ApiResponse<Any>>
+
+    @SecurityAction("account_status_update")
+    @PUT("api/auth/accounts/{id}/status")
+    suspend fun updateAccountStatus(
+        @Path("id") userId: String,
+        @Body request: UpdateAccountStatusRequest
+    ): Response<ApiResponse<Any>>
 
     // --- Events ---
     @GET("api/events")
@@ -102,6 +136,28 @@ interface TicketApiService {
     @POST("api/payment/simulate-signed-webhook")
     suspend fun simulateSignedWebhook(@Body request: SignedWebhookSimRequest): Response<ApiResponse<SignedWebhookSimData>>
 
+    @SecurityAction("payment_sepay_verify")
+    @POST("api/payment/verify-sepay")
+    suspend fun verifySepayTransaction(@Body request: VerifySepayRequest): Response<ApiResponse<VerifySepayData>>
+
+    @SecurityAction("payment_reconciliation_read")
+    @GET("api/payment/reconciliation")
+    suspend fun getPaymentReconciliation(): Response<ApiResponse<ReconciliationReportData>>
+
+    @SecurityAction("payment_reconciliation_run")
+    @POST("api/payment/reconciliation/run")
+    suspend fun runPaymentReconciliation(@Body request: RunReconciliationRequest = RunReconciliationRequest()): Response<ApiResponse<ReconciliationReportData>>
+
+    // --- User Notifications ---
+    @GET("api/notifications")
+    suspend fun getNotifications(): Response<ApiResponse<NotificationsResponseData>>
+
+    @POST("api/notifications/{id}/read")
+    suspend fun markNotificationRead(@Path("id") notificationId: String): Response<ApiResponse<Any>>
+
+    @POST("api/notifications/read-all")
+    suspend fun markAllNotificationsRead(): Response<ApiResponse<Any>>
+
     // --- Staff Validation ---
     @SecurityAction("gate_qr_validate")
     @POST("api/validate/validate-qr")
@@ -146,10 +202,13 @@ interface TicketApiService {
         @Body request: RevokeTicketRequest
     ): Response<ApiResponse<Any>>
 
-    // --- Cryptography Keys ---
+    // --- Cryptography Keys & TLS Pinning Info ---
     @SecurityAction("server_key_read")
     @GET("api/crypto/server-public-key")
     suspend fun getServerPublicKey(): Response<ApiResponse<ServerCryptoData>>
+
+    @GET("api/crypto/tls-pin-info")
+    suspend fun getTlsPinInfo(): Response<ApiResponse<TlsPinInfoData>>
 
     // --- Live Security Lab Remote Sync (Web Lab <-> Android App) ---
     @GET("api/lab/sync")

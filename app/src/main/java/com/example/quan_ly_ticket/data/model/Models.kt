@@ -7,6 +7,8 @@ data class ApiResponse<T>(
     @SerializedName("success") val success: Boolean,
     @SerializedName("message") val message: String? = null,
     @SerializedName("error") val error: String? = null,
+    @SerializedName("errorCode") val errorCode: String? = null,
+    @SerializedName("requireCaptcha") val requireCaptcha: Boolean? = null,
     @SerializedName("result") val result: String? = null,
     @SerializedName("data") val data: T? = null,
     @SerializedName("checks") val checks: QrValidationChecks? = null
@@ -26,17 +28,21 @@ data class User(
     @SerializedName(value = "fullName", alternate = ["full_name"]) val fullName: String,
     @SerializedName("phone") val phone: String? = null,
     @SerializedName("role") val role: String,
-    @SerializedName("isDeviceBound") val isDeviceBound: Boolean = false
+    @SerializedName("isDeviceBound") val isDeviceBound: Boolean = false,
+    @SerializedName(value = "oauthProvider", alternate = ["oauth_provider"]) val oauthProvider: String? = null
 )
 
 data class LoginRequest(
     @SerializedName("email") val email: String,
-    @SerializedName("password") val password: String
+    @SerializedName("password") val password: String,
+    @SerializedName("captchaId") val captchaId: String? = null,
+    @SerializedName("captchaAnswer") val captchaAnswer: String? = null
 )
 
 data class LoginData(
     @SerializedName("accessToken") val accessToken: String,
     @SerializedName("refreshToken") val refreshToken: String,
+    @SerializedName("idToken") val idToken: String? = null,
     @SerializedName("expiresIn") val expiresIn: Int = 900,
     @SerializedName("user") val user: User
 )
@@ -60,7 +66,51 @@ data class RegisterRequest(
     @SerializedName("password") val password: String,
     @SerializedName("fullName") val fullName: String,
     @SerializedName("phone") val phone: String? = null,
-    @SerializedName("role") val role: String = "CUSTOMER"
+    @SerializedName("captchaId") val captchaId: String,
+    @SerializedName("captchaAnswer") val captchaAnswer: String
+)
+
+data class CaptchaChallengeData(
+    @SerializedName("captchaId") val captchaId: String,
+    @SerializedName("imageBase64") val imageBase64: String,
+    @SerializedName("mimeType") val mimeType: String = "image/png",
+    @SerializedName("expiresInSeconds") val expiresInSeconds: Int = 120
+)
+
+data class OAuthAuthorizeRequest(
+    @SerializedName("email") val email: String,
+    @SerializedName("fullName") val fullName: String? = null,
+    @SerializedName("provider") val provider: String = "GOOGLE_OAUTH2_PKCE",
+    @SerializedName("clientId") val clientId: String,
+    @SerializedName("redirectUri") val redirectUri: String,
+    @SerializedName("codeChallenge") val codeChallenge: String,
+    @SerializedName("codeChallengeMethod") val codeChallengeMethod: String = "S256",
+    @SerializedName("state") val state: String
+)
+
+data class OAuthAuthorizeData(
+    @SerializedName("authorizationCode") val authorizationCode: String,
+    @SerializedName("state") val state: String,
+    @SerializedName("expiresInSeconds") val expiresInSeconds: Int = 120
+)
+
+data class OAuthTokenRequest(
+    @SerializedName("grantType") val grantType: String = "authorization_code",
+    @SerializedName("code") val code: String? = null,
+    @SerializedName("codeVerifier") val codeVerifier: String? = null,
+    @SerializedName("clientId") val clientId: String = "secureticket-android",
+    @SerializedName("redirectUri") val redirectUri: String = "secureticket://oauth2redirect",
+    @SerializedName("googleIdToken") val googleIdToken: String? = null
+)
+
+data class UpdateProfileRequest(
+    @SerializedName("fullName") val fullName: String,
+    @SerializedName("phone") val phone: String? = null
+)
+
+data class ChangePasswordRequest(
+    @SerializedName("currentPassword") val currentPassword: String,
+    @SerializedName("newPassword") val newPassword: String
 )
 
 data class BindDeviceRequest(
@@ -178,7 +228,10 @@ data class CreateOrderRequest(
     @SerializedName("timestamp") val timestamp: Long? = null,
     @SerializedName("deviceSignature") val deviceSignature: String? = null,
     @SerializedName("seatZone") val seatZone: String? = null,
-    @SerializedName("seatNumber") val seatNumber: String? = null
+    @SerializedName("seatNumber") val seatNumber: String? = null,
+    @SerializedName("idempotencyKey") val idempotencyKey: String? = null,
+    @SerializedName("captchaId") val captchaId: String? = null,
+    @SerializedName("captchaAnswer") val captchaAnswer: String? = null
 )
 
 data class CreateOrderData(
@@ -435,4 +488,117 @@ data class LabSyncStateData(
     @SerializedName("targetName") val targetName: String = "",
     @SerializedName("issuedAt") val issuedAt: Long = 0L,
     @SerializedName("serverNow") val serverNow: Long = 0L
+)
+
+// --- Audience & Gate-Staff Account Management Models ---
+data class ManagedAccountItem(
+    @SerializedName("id") val id: String,
+    @SerializedName("email") val email: String,
+    @SerializedName("fullName") val fullName: String,
+    @SerializedName("phoneMasked") val phoneMasked: String = "",
+    @SerializedName("role") val role: String,
+    @SerializedName("isActive") val isActive: Boolean = true,
+    @SerializedName("isLockedOut") val isLockedOut: Boolean = false,
+    @SerializedName("isDeviceBound") val isDeviceBound: Boolean = false,
+    @SerializedName("oauthProvider") val oauthProvider: String? = null,
+    @SerializedName("activeTickets") val activeTickets: Int = 0,
+    @SerializedName("totalScans") val totalScans: Int = 0,
+    @SerializedName("createdAt") val createdAt: String? = null
+)
+
+data class AccountsListData(
+    @SerializedName("staffCount") val staffCount: Int = 0,
+    @SerializedName("customerCount") val customerCount: Int = 0,
+    @SerializedName("lockedCount") val lockedCount: Int = 0,
+    @SerializedName("accounts") val accounts: List<ManagedAccountItem> = emptyList()
+)
+
+data class CreateStaffRequest(
+    @SerializedName("email") val email: String,
+    @SerializedName("password") val password: String,
+    @SerializedName("fullName") val fullName: String,
+    @SerializedName("phone") val phone: String? = null
+)
+
+data class UpdateAccountStatusRequest(
+    @SerializedName("isActive") val isActive: Boolean,
+    @SerializedName("reason") val reason: String? = null
+)
+
+// --- 3-Way Payment Reconciliation Models ---
+data class ReconciliationSummary(
+    @SerializedName("totalBankTx") val totalBankTx: Int = 0,
+    @SerializedName("matchedCount") val matchedCount: Int = 0,
+    @SerializedName("discrepancyCount") val discrepancyCount: Int = 0,
+    @SerializedName("duplicateBlockedCount") val duplicateBlockedCount: Int = 0,
+    @SerializedName("recoveredOrdersCount") val recoveredOrdersCount: Int = 0,
+    @SerializedName("matchedBankAmount") val matchedBankAmount: Double = 0.0,
+    @SerializedName("totalOrderPaidAmount") val totalOrderPaidAmount: Double = 0.0,
+    @SerializedName("paidOrdersCount") val paidOrdersCount: Int = 0,
+    @SerializedName("paidOrdersWithoutTicket") val paidOrdersWithoutTicket: Int = 0,
+    @SerializedName("ledgerBalanced") val ledgerBalanced: Boolean = true
+)
+
+data class VerifySepayRequest(
+    @SerializedName("orderId") val orderId: String? = null,
+    @SerializedName("orderCode") val orderCode: String? = null
+)
+
+data class VerifySepayData(
+    @SerializedName("orderCode") val orderCode: String? = null,
+    @SerializedName("status") val status: String? = null,
+    @SerializedName("gatewayTxId") val gatewayTxId: String? = null,
+    @SerializedName("sepayEndpoint") val sepayEndpoint: String? = null,
+    @SerializedName("ticket") val ticket: Ticket? = null
+)
+
+data class PaymentTransactionItem(
+    @SerializedName("id") val id: String,
+    @SerializedName("gateway") val gateway: String,
+    @SerializedName("gatewayTxId") val gatewayTxId: String? = null,
+    @SerializedName("orderId") val orderId: String? = null,
+    @SerializedName("orderCode") val orderCode: String? = null,
+    @SerializedName("expectedAmount") val expectedAmount: Double = 0.0,
+    @SerializedName("receivedAmount") val receivedAmount: Double = 0.0,
+    @SerializedName("reconciliationStatus") val reconciliationStatus: String = "MATCHED",
+    @SerializedName("resolved") val resolved: Boolean = false,
+    @SerializedName("orderStatus") val orderStatus: String? = null,
+    @SerializedName("eventTitle") val eventTitle: String? = null,
+    @SerializedName("ticketCode") val ticketCode: String? = null,
+    @SerializedName("rawContent") val rawContent: String? = null,
+    @SerializedName("createdAt") val createdAt: String? = null
+)
+
+data class ReconciliationReportData(
+    @SerializedName("summary") val summary: ReconciliationSummary = ReconciliationSummary(),
+    @SerializedName("transactions") val transactions: List<PaymentTransactionItem> = emptyList()
+)
+
+data class RunReconciliationRequest(
+    @SerializedName("resolveTxId") val resolveTxId: String? = null
+)
+
+// --- Notifications Models ---
+data class UserNotificationItem(
+    @SerializedName("id") val id: String,
+    @SerializedName("type") val type: String = "SYSTEM",
+    @SerializedName("title") val title: String,
+    @SerializedName("message") val message: String,
+    @SerializedName("isRead") val isRead: Boolean = false,
+    @SerializedName("createdAt") val createdAt: String? = null
+)
+
+data class NotificationsResponseData(
+    @SerializedName("unreadCount") val unreadCount: Int = 0,
+    @SerializedName("notifications") val notifications: List<UserNotificationItem> = emptyList()
+)
+
+// --- TLS Certificate Pinning Info ---
+data class TlsPinInfoData(
+    @SerializedName("spkiPinSha256") val spkiPinSha256: String,
+    @SerializedName("backupPinSha256") val backupPinSha256: String? = null,
+    @SerializedName("fingerprintSha256") val fingerprintSha256: String? = null,
+    @SerializedName("httpsPort") val httpsPort: Int = 5443,
+    @SerializedName("tlsProtocol") val tlsProtocol: String? = null,
+    @SerializedName("isEncryptedTransport") val isEncryptedTransport: Boolean = false
 )

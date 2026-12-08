@@ -1,4 +1,5 @@
 import express from 'express';
+import https from 'https';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -6,6 +7,8 @@ import { fileURLToPath } from 'url';
 import { validateEnv } from './config/envValidator.js';
 import { testDbConnection } from './config/db.js';
 import { initializeKeys } from './services/cryptoService.js';
+import { ensureTlsCredentials } from './services/tlsService.js';
+import { ensureNotificationsTable } from './services/notificationService.js';
 import { securityHeadersMiddleware } from './middlewares/securityMiddleware.js';
 import authRoutes, { ensureRefreshTokenTable } from './routes/authRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
@@ -14,6 +17,7 @@ import validationRoutes from './routes/validationRoutes.js';
 import cryptoRoutes from './routes/cryptoRoutes.js';
 import queueRoutes from './routes/queueRoutes.js';
 import paymentRoutes, { ensureOrderColumns } from './routes/paymentRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
 import labRoutes from './routes/labRoutes.js';
 
 dotenv.config();
@@ -24,6 +28,7 @@ const __dirname = path.dirname(__filename);
 
 export const app = express();
 const PORT = process.env.PORT || 5000;
+const HTTPS_PORT = process.env.HTTPS_PORT || 5443;
 
 // Phase 3 (FR-14): HTTP Security Headers (HSTS, CSP, nosniff, Frame DENY)
 app.use(securityHeadersMiddleware);
@@ -52,6 +57,7 @@ app.use(cors({
     'X-Request-Timestamp',
     'X-Request-Nonce',
     'X-Device-Integrity',
+    'Idempotency-Key',
     'x-sepay-signature',
     'x-sepay-timestamp'
   ]
@@ -73,6 +79,7 @@ app.use('/api/validate', validationRoutes);
 app.use('/api/crypto', cryptoRoutes);
 app.use('/api/queue', queueRoutes);
 app.use('/api/payment', paymentRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api/lab', labRoutes);
 
 // PC Security & Red-Team Lab Console (served on PC browser, offloaded from mobile app)
@@ -118,6 +125,10 @@ app.get('/health', (req, res) => {
       deviceBinding: true,
       antiReplay: true,
       dualTokenRotation: true,
+      oauth2PkceS256: true,
+      captchaChallenge: true,
+      tlsSpkiPinning: ensureTlsCredentials().spkiPinSha256,
+      paymentReconciliation3Way: true,
       customerPiiEncryption: 'AES-256-GCM',
       webhookFailClosed: true
     }
@@ -146,11 +157,26 @@ if (process.env.NODE_ENV !== 'test') {
       await testDbConnection();
       await ensureRefreshTokenTable();
       await ensureOrderColumns();
+      await ensureNotificationsTable();
       await initializeKeys();
+      const tlsCreds = ensureTlsCredentials();
 
       app.listen(PORT, '0.0.0.0', () => {
-        console.log(`[Server] SecureTicket Backend listening on http://0.0.0.0:${PORT}`);
+        console.log(`[Server] SecureTicket HTTP listening on http://0.0.0.0:${PORT}`);
         console.log(`[Server] Health check available at http://localhost:${PORT}/health`);
+      });
+
+      const httpsServer = https.createServer(
+        {
+          key: tlsCreds.key,
+          cert: tlsCreds.cert,
+          minVersion: 'TLSv1.2'
+        },
+        app
+      );
+      httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+        console.log(`[Server] SecureTicket HTTPS (TLS 1.2/1.3) listening on https://0.0.0.0:${HTTPS_PORT}`);
+        console.log(`[TLS Pinning] Active SPKI SHA-256 Pin: ${tlsCreds.spkiPinSha256}`);
       });
     } catch (err) {
       console.error('[Server] Fatal startup error:', err);

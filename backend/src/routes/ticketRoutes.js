@@ -14,6 +14,7 @@ import {
 } from '../services/cryptoService.js';
 import { verifyCheckoutPass, cleanAndPromoteQueue } from '../services/queueService.js';
 import { logSecurityEvent } from '../services/auditService.js';
+import { createUserNotification } from '../services/notificationService.js';
 import { MAX_ACTIVE_TICKETS_PER_EVENT, parseTicketSeat } from '../config/ticketTiers.js';
 
 const router = express.Router();
@@ -241,6 +242,13 @@ router.post(
       await conn.commit();
 
       cleanAndPromoteQueue(eventId).catch(err => console.error('[QueuePromote] Error:', err.message));
+      createUserNotification({
+        userId: req.user.id,
+        type: 'PAYMENT',
+        title: `Mua vé thành công (${ticketCode})`,
+        message: `Vé sự kiện "${event.title}" đã được ký số ECDSA P-256 và lưu vào ví vé.`,
+        metadata: { ticketId, ticketCode, eventId }
+      }).catch(() => {});
 
       await logSecurityEvent({
         userId: req.user.id,
@@ -635,6 +643,22 @@ router.post(
 
       await conn.commit();
 
+      createUserNotification({
+        userId: req.user.id,
+        type: 'TRANSFER_OUT',
+        title: `Đã chuyển nhượng vé ${ticket.ticket_code}`,
+        message: `Bạn đã chuyển nhượng vé ${ticket.ticket_code} cho ${recipient.full_name} (${recipient.email}). Mã QR cũ trên máy bạn đã bị vô hiệu hóa.`,
+        metadata: { transferId, ticketId: ticket.id, ticketCode: ticket.ticket_code }
+      }).catch(() => {});
+
+      createUserNotification({
+        userId: recipient.id,
+        type: 'TRANSFER_IN',
+        title: `Bạn nhận được vé mới (${ticket.ticket_code})`,
+        message: `Vé ${ticket.ticket_code} vừa được chuyển nhượng chính chủ sang ví của bạn kèm khóa QR động mới.`,
+        metadata: { transferId, ticketId: ticket.id, ticketCode: ticket.ticket_code }
+      }).catch(() => {});
+
       await logSecurityEvent({
         userId: req.user.id,
         action: 'TICKET_TRANSFERRED',
@@ -844,6 +868,14 @@ router.post('/:id/refund', authenticateToken, async (req, res) => {
 
     await conn.commit();
 
+    createUserNotification({
+      userId: req.user.id,
+      type: 'SECURITY',
+      title: `Đã hoàn trả vé ${ticket.ticket_code}`,
+      message: `Vé ${ticket.ticket_code} đã được hủy hiệu lực theo yêu cầu ký số phần cứng của bạn.`,
+      metadata: { ticketId: id, ticketCode: ticket.ticket_code }
+    }).catch(() => {});
+
     await logSecurityEvent({
       userId: req.user.id,
       action: 'TICKET_REFUNDED_BY_OWNER',
@@ -877,7 +909,7 @@ router.post('/:id/revoke', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN
   const { ip, userAgent } = getClientInfo(req);
 
   try {
-    const [rows] = await pool.execute('SELECT id, ticket_code, status FROM tickets WHERE id = ?', [id]);
+    const [rows] = await pool.execute('SELECT id, ticket_code, status, current_owner_id FROM tickets WHERE id = ?', [id]);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Không tìm thấy vé.' });
     }
@@ -891,6 +923,16 @@ router.post('/:id/revoke', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN
       "UPDATE tickets SET status = 'REVOKED', qr_secret_seed = ? WHERE id = ?",
       [deadSeed, id]
     );
+
+    if (rows[0].current_owner_id) {
+      createUserNotification({
+        userId: rows[0].current_owner_id,
+        type: 'SECURITY',
+        title: `Cảnh báo: Vé ${rows[0].ticket_code} đã bị thu hồi`,
+        message: `Ban tổ chức đã thu hồi vé ${rows[0].ticket_code}. Lý do: ${reason || 'Kiểm soát an ninh / Chống đầu cơ'}.`,
+        metadata: { ticketId: id, ticketCode: rows[0].ticket_code }
+      }).catch(() => {});
+    }
 
     await logSecurityEvent({
       userId: req.user.id,

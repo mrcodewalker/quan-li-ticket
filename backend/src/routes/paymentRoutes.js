@@ -2,8 +2,8 @@ import express from 'express';
 import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { pool } from '../config/db.js';
-import { authenticateToken, getClientInfo } from '../middlewares/authMiddleware.js';
-import { consumeClientNonce } from '../middlewares/securityMiddleware.js';
+import { authenticateToken, authorizeRoles, getClientInfo } from '../middlewares/authMiddleware.js';
+import { createRateLimiter, consumeClientNonce } from '../middlewares/securityMiddleware.js';
 import {
   signPayload,
   createTicketCanonicalString,
@@ -13,6 +13,15 @@ import {
 import { verifyCheckoutPass, cleanAndPromoteQueue } from '../services/queueService.js';
 import { logSecurityEvent } from '../services/auditService.js';
 import { generateVietQrEmvco } from '../services/vietqrService.js';
+import { createUserNotification } from '../services/notificationService.js';
+import { verifyCaptchaChallenge, recordRiskAttempt, getRiskAttemptCount } from '../services/captchaService.js';
+import {
+  recordCongestedSepayBankTransfer,
+  pullRecentSepayTransactions,
+  findSepayTransactionForOrderCode,
+  extractOrderCodeFromContent,
+  generateUniqueOrderCode
+} from '../services/sepayService.js';
 import {
   MAX_ACTIVE_TICKETS_PER_EVENT,
   getZoneTier,
@@ -29,12 +38,14 @@ const BANK_ACCOUNT_NAME = process.env.BANK_ACCOUNT_NAME || 'MB BANK';
 const VIETQR_TEMPLATE = process.env.VIETQR_TEMPLATE || 'compact2';
 
 /**
- * Idempotent migration: bổ sung cột seat_zone và seat_number vào bảng orders nếu chưa có
+ * Idempotent migration: bổ sung cột seat_zone, seat_number, idempotency_key vào bảng orders
+ * và tạo bảng sổ cái giao dịch ngân hàng payment_transactions phục vụ chống giao dịch trùng & đối soát 3 bên
  */
 export async function ensureOrderColumns() {
   const columns = [
     'ALTER TABLE orders ADD COLUMN seat_zone VARCHAR(32) NULL',
-    'ALTER TABLE orders ADD COLUMN seat_number VARCHAR(16) NULL'
+    'ALTER TABLE orders ADD COLUMN seat_number VARCHAR(16) NULL',
+    'ALTER TABLE orders ADD COLUMN idempotency_key VARCHAR(64) NULL UNIQUE'
   ];
   for (const ddl of columns) {
     try {
@@ -45,7 +56,84 @@ export async function ensureOrderColumns() {
       }
     }
   }
+
+  try {
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS payment_transactions (
+        id VARCHAR(36) PRIMARY KEY,
+        gateway VARCHAR(24) NOT NULL DEFAULT 'SEPAY',
+        gateway_tx_id VARCHAR(64) NULL UNIQUE,
+        order_id VARCHAR(36) NULL,
+        order_code VARCHAR(32) NULL,
+        expected_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+        received_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+        reconciliation_status VARCHAR(32) NOT NULL DEFAULT 'MATCHED',
+        ticket_id VARCHAR(36) NULL,
+        resolved TINYINT(1) NOT NULL DEFAULT 0,
+        raw_content VARCHAR(255) NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_pt_order_code (order_code),
+        INDEX idx_pt_status (reconciliation_status),
+        INDEX idx_pt_created (created_at)
+      )
+    `);
+  } catch (err) {
+    console.warn('[Payment] payment_transactions table migration warning:', err.message);
+  }
 }
+
+async function recordPaymentLedger(executor, {
+  gateway = 'SEPAY',
+  gatewayTxId = null,
+  orderId = null,
+  orderCode = null,
+  expectedAmount = 0,
+  receivedAmount = 0,
+  reconciliationStatus = 'MATCHED',
+  ticketId = null,
+  rawContent = null
+}) {
+  const txRowId = uuidv4();
+  try {
+    await executor.execute(
+      `INSERT INTO payment_transactions (
+        id, gateway, gateway_tx_id, order_id, order_code,
+        expected_amount, received_amount, reconciliation_status, ticket_id, raw_content
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        txRowId,
+        gateway,
+        gatewayTxId ? String(gatewayTxId) : null,
+        orderId,
+        orderCode ? String(orderCode) : null,
+        Number(expectedAmount || 0),
+        Number(receivedAmount || 0),
+        reconciliationStatus,
+        ticketId,
+        rawContent ? String(rawContent).slice(0, 250) : null
+      ]
+    );
+    return { inserted: true, id: txRowId };
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY' || err.errno === 1062) {
+      return { inserted: false, duplicate: true };
+    }
+    console.warn('[Payment Ledger] Insert warning:', err.message);
+    return { inserted: false, duplicate: false };
+  }
+}
+
+const createVietQrRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 10,
+  keyPrefix: 'payment_create_vietqr'
+});
+
+const verifySepayRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 15,
+  keyPrefix: 'payment_verify_sepay'
+});
 
 /**
  * Hàm hỗ trợ xuất vé an toàn sau khi thanh toán thành công
@@ -114,15 +202,88 @@ async function issueTicketOnPayment(conn, order, user) {
 }
 
 /**
- * 1. Tạo đơn hàng và mã thanh toán VietQR động (Có xác thực chữ ký phần cứng TEE & Anti-Replay)
+ * 1. Tạo đơn hàng và mã thanh toán VietQR động (Có xác thực chữ ký phần cứng TEE, Idempotency Key, Rate Limit & Adaptive CAPTCHA)
  * POST /api/payment/create-vietqr
  */
-router.post('/create-vietqr', authenticateToken, async (req, res) => {
-  const { eventId, passToken, clientNonce, timestamp, deviceSignature, seatZone, seatNumber } = req.body;
+router.post('/create-vietqr', authenticateToken, createVietQrRateLimiter, async (req, res) => {
+  const {
+    eventId,
+    passToken,
+    clientNonce,
+    timestamp,
+    deviceSignature,
+    seatZone,
+    seatNumber,
+    idempotencyKey,
+    captchaId,
+    captchaAnswer
+  } = req.body;
   const { ip, userAgent } = getClientInfo(req);
 
   if (!eventId) {
     return res.status(400).json({ success: false, error: 'eventId is required.' });
+  }
+
+  // Adaptive CAPTCHA khi người dùng tạo quá nhiều phiên giữ ghế liên tiếp (> 4 lần / 2 phút)
+  const burstCount = getRiskAttemptCount('order_burst', req.user.id);
+  if (burstCount >= 4 || captchaId || captchaAnswer) {
+    const capCheck = verifyCaptchaChallenge(captchaId, captchaAnswer);
+    if (!capCheck.valid) {
+      return res.status(429).json({
+        success: false,
+        requireCaptcha: true,
+        errorCode: 'CAPTCHA_REQUIRED',
+        error: burstCount >= 4 && !captchaId
+          ? 'Phát hiện tần suất giữ ghế cao bất thường. Vui lòng xác thực CAPTCHA để tiếp tục!'
+          : capCheck.reason
+      });
+    }
+  }
+  recordRiskAttempt('order_burst', req.user.id, 2 * 60 * 1000);
+
+  // Chống tạo đơn hàng trùng lặp bằng Idempotency-Key (nếu client gửi lại cùng 1 lệnh giữ ghế do mạng chập chờn)
+  const cleanIdempotencyKey = (idempotencyKey || req.headers['idempotency-key'] || '').toString().trim() || null;
+  if (cleanIdempotencyKey) {
+    try {
+      const [existingOrders] = await pool.execute(
+        `SELECT o.*, e.title as event_title
+         FROM orders o
+         JOIN events e ON o.event_id = e.id
+         WHERE o.idempotency_key = ? AND o.user_id = ? LIMIT 1`,
+        [cleanIdempotencyKey.slice(0, 64), req.user.id]
+      );
+      if (existingOrders.length > 0) {
+        const eo = existingOrders[0];
+        const remainSec = Math.max(0, Math.floor((new Date(eo.expires_at).getTime() - Date.now()) / 1000));
+        return res.status(200).json({
+          success: true,
+          idempotentReplay: true,
+          message: 'Đơn hàng đã được khởi tạo trước đó (Idempotent Protection).',
+          data: {
+            orderId: eo.id,
+            orderCode: eo.order_code,
+            eventId: eo.event_id,
+            eventTitle: eo.event_title,
+            amount: Number(eo.amount),
+            seatZone: eo.seat_zone,
+            seatNumber: eo.seat_number,
+            bankId: BANK_ID,
+            bankAccountNo: BANK_ACCOUNT_NO,
+            accountName: BANK_ACCOUNT_NAME,
+            transferContent: eo.transfer_content,
+            qrImageUrl: eo.qr_image_url,
+            qrPayload: generateVietQrEmvco({
+              bankBin: BANK_BIN,
+              accountNo: BANK_ACCOUNT_NO,
+              amount: eo.amount,
+              memo: eo.transfer_content
+            }),
+            expiresAt: new Date(eo.expires_at).toISOString(),
+            ttlSeconds: remainSec
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   // Bắt buộc có chữ ký phần cứng TEE & Nonce/Timestamp chống Bot cURL
@@ -338,8 +499,8 @@ router.post('/create-vietqr', authenticateToken, async (req, res) => {
     );
 
     const orderId = uuidv4();
-    // Sinh order_code ngẫu nhiên 6 chữ số
-    const orderCode = String(Math.floor(100000 + Math.random() * 900000));
+    // Sinh mã đơn CSPRNG 8 ký tự Base32 (> 1.09 nghìn tỷ tổ hợp) + kiểm tra chống trùng DB
+    const orderCode = await generateUniqueOrderCode(conn);
     const transferContent = `SECURE ${orderCode}`;
     const amount = computeTierPrice(event.ticket_price, tier.multiplier);
 
@@ -360,9 +521,21 @@ router.post('/create-vietqr', authenticateToken, async (req, res) => {
     await conn.execute(
       `INSERT INTO orders (
         id, order_code, event_id, user_id, amount, status, payment_method,
-        qr_image_url, transfer_content, expires_at, seat_zone, seat_number
-      ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'VIETQR', ?, ?, ?, ?, ?)`,
-      [orderId, orderCode, eventId, req.user.id, amount, qrImageUrl, transferContent, expiresAt, tier.code, chosenSeat]
+        qr_image_url, transfer_content, expires_at, seat_zone, seat_number, idempotency_key
+      ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'VIETQR', ?, ?, ?, ?, ?, ?)`,
+      [
+        orderId,
+        orderCode,
+        eventId,
+        req.user.id,
+        amount,
+        qrImageUrl,
+        transferContent,
+        expiresAt,
+        tier.code,
+        chosenSeat,
+        cleanIdempotencyKey ? cleanIdempotencyKey.slice(0, 64) : null
+      ]
     );
 
     await conn.commit();
@@ -641,15 +814,35 @@ router.post('/simulate-signed-webhook', authenticateToken, async (req, res) => {
 
     if (order.status === 'PAID') {
       await conn.rollback();
+      await recordPaymentLedger(pool, {
+        gateway: 'SANDBOX_HMAC',
+        gatewayTxId: null,
+        orderId: order.id,
+        orderCode: order.order_code,
+        expectedAmount: order.amount,
+        receivedAmount: order.amount,
+        reconciliationStatus: 'DUPLICATE_IGNORED',
+        ticketId: order.ticket_id,
+        rawContent: `SECURE ${order.order_code}`
+      });
       return res.json({
         success: true,
-        message: 'Đơn hàng đã được thanh toán trước đó.',
+        message: 'Đơn hàng đã được thanh toán trước đó (Chặn gạch nợ trùng lặp).',
         data: { hmacDigestSnippet: expectedSig.slice(0, 32) + '...', timestamp }
       });
     }
 
     if (order.status === 'EXPIRED' || order.status === 'CANCELLED') {
       await conn.rollback();
+      await recordPaymentLedger(pool, {
+        gateway: 'SANDBOX_HMAC',
+        orderId: order.id,
+        orderCode: order.order_code,
+        expectedAmount: order.amount,
+        receivedAmount: order.amount,
+        reconciliationStatus: 'EXPIRED_LATE_PAYMENT',
+        rawContent: `SECURE ${order.order_code}`
+      });
       return res.status(400).json({ success: false, error: `Đơn hàng đã ở trạng thái ${order.status}.` });
     }
 
@@ -659,10 +852,28 @@ router.post('/simulate-signed-webhook', authenticateToken, async (req, res) => {
     );
     const user = userRows[0];
     const ticketResult = await issueTicketOnPayment(conn, order, user);
+    await recordPaymentLedger(conn, {
+      gateway: 'SANDBOX_HMAC',
+      gatewayTxId: `SIMHMAC-${order.order_code}`,
+      orderId: order.id,
+      orderCode: order.order_code,
+      expectedAmount: order.amount,
+      receivedAmount: order.amount,
+      reconciliationStatus: 'MATCHED',
+      ticketId: ticketResult.id,
+      rawContent: `SECURE ${order.order_code}`
+    });
 
     await conn.commit();
 
     cleanAndPromoteQueue(order.event_id).catch(err => console.error('[QueuePromote] Error:', err.message));
+    createUserNotification({
+      userId: order.user_id,
+      type: 'PAYMENT',
+      title: `Thanh toán thành công #${order.order_code}`,
+      message: `Vé ${ticketResult.ticket_code} (${ticketResult.event_title || 'Sự kiện'}) đã được ký số ECDSA P-256 và chuyển vào ví.`,
+      metadata: { orderCode: order.order_code, ticketId: ticketResult.id, ticketCode: ticketResult.ticket_code }
+    }).catch(() => {});
 
     await logSecurityEvent({
       userId: order.user_id,
@@ -782,11 +993,29 @@ router.post('/webhook', async (req, res) => {
 
       // Ký số và xuất vé chính thức
       const ticketResult = await issueTicketOnPayment(conn, order, user);
+      await recordPaymentLedger(conn, {
+        gateway: 'WEBHOOK',
+        gatewayTxId: `WH-${orderCode}`,
+        orderId: order.id,
+        orderCode,
+        expectedAmount: order.amount,
+        receivedAmount: amount,
+        reconciliationStatus: 'MATCHED',
+        ticketId: ticketResult.id,
+        rawContent: `SECURE ${orderCode}`
+      });
 
       await conn.commit();
 
       // Đôn người tiếp theo trong hàng đợi ảo vào phòng thanh toán
       cleanAndPromoteQueue(order.event_id).catch(err => console.error('[QueuePromote] Error:', err.message));
+      createUserNotification({
+        userId: order.user_id,
+        type: 'PAYMENT',
+        title: `Thanh toán thành công #${orderCode}`,
+        message: `Vé ${ticketResult.ticket_code} đã được kích hoạt trong ví của bạn.`,
+        metadata: { orderCode, ticketId: ticketResult.id, ticketCode: ticketResult.ticket_code }
+      }).catch(() => {});
 
       await logSecurityEvent({
         userId: order.user_id,
@@ -886,18 +1115,9 @@ router.post('/sepay-webhook', async (req, res) => {
     return res.json({ success: true, message: 'Bỏ qua giao dịch tiền ra (out).' });
   }
 
-  // Trích xuất mã đơn hàng từ nội dung chuyển khoản (Ví dụ: "SECURE 255297" hoặc "SECURE255297")
+  // Trích xuất mã đơn hàng từ nội dung chuyển khoản (Hỗ trợ cả mã Base32 8 ký tự mới lẫn mã 6 số cũ)
   const content = (sepayData.content || sepayData.description || '').toUpperCase();
-  const match = content.match(/SECURE\s*([0-9A-Z]{4,10})/);
-  let orderCode = match ? match[1] : null;
-
-  // Nếu không khớp regex SECURE, thử tìm mã số 6 chữ số
-  if (!orderCode) {
-    const numMatch = content.match(/\b\d{6}\b/);
-    if (numMatch) {
-      orderCode = numMatch[0];
-    }
-  }
+  const orderCode = extractOrderCodeFromContent(content);
 
   if (!orderCode) {
     console.warn('[SePay Webhook] Không tìm thấy mã đơn hàng trong nội dung:', content);
@@ -917,27 +1137,120 @@ router.post('/sepay-webhook', async (req, res) => {
 
     if (orderRows.length === 0) {
       await conn.rollback();
+      await recordPaymentLedger(pool, {
+        gateway: 'SEPAY',
+        gatewayTxId: sepayData.id ? `SEPAY-${sepayData.id}` : null,
+        orderCode,
+        expectedAmount: 0,
+        receivedAmount: transferAmount,
+        reconciliationStatus: 'ORPHAN_ORDER',
+        rawContent: content
+      });
       console.warn(`[SePay Webhook] Không tìm thấy đơn hàng với mã: ${orderCode}`);
       return res.json({ success: false, message: `Không tìm thấy mã đơn hàng ${orderCode}` });
     }
 
     const order = orderRows[0];
+    const incomingGatewayTxId = sepayData.id ? `SEPAY-${sepayData.id}` : null;
+
+    // Phân biệt rõ: (1) SePay bắn lặp lại CÙNG 1 mã giao dịch ngân hàng vs (2) Giao dịch chuyển tiền THẬT thứ 2 trùng nội dung!
+    if (incomingGatewayTxId) {
+      const [dupTx] = await conn.execute(
+        'SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1',
+        [incomingGatewayTxId]
+      );
+      if (dupTx.length > 0) {
+        await conn.rollback();
+        await recordPaymentLedger(pool, {
+          gateway: 'SEPAY',
+          gatewayTxId: null,
+          orderId: order.id,
+          orderCode,
+          expectedAmount: order.amount,
+          receivedAmount: transferAmount,
+          reconciliationStatus: 'DUPLICATE_IGNORED',
+          ticketId: order.ticket_id,
+          rawContent: content
+        });
+        return res.json({ success: true, message: 'Webhook lặp lại của cùng 1 mã giao dịch SePay đã xử lý (Idempotent).' });
+      }
+    }
 
     if (order.status === 'PAID') {
       await conn.rollback();
-      return res.json({ success: true, message: 'Đơn hàng này đã được thanh toán trước đó.' });
+      // Nếu có mã giao dịch ngân hàng MỚI KHÁC BIỆT chuyển trùng nội dung vào đơn đã PAID -> Tiền thừa thực tế, cần gắn cờ hoàn tiền!
+      const isDistinctSecondTransfer = Boolean(incomingGatewayTxId);
+      await recordPaymentLedger(pool, {
+        gateway: 'SEPAY',
+        gatewayTxId: incomingGatewayTxId,
+        orderId: order.id,
+        orderCode,
+        expectedAmount: order.amount,
+        receivedAmount: transferAmount,
+        reconciliationStatus: isDistinctSecondTransfer ? 'OVERPAID_DUPLICATE' : 'DUPLICATE_IGNORED',
+        ticketId: order.ticket_id,
+        rawContent: content
+      });
+      if (isDistinctSecondTransfer) {
+        await logSecurityEvent({
+          userId: order.user_id,
+          action: 'SEPAY_DUPLICATE_CONTENT_SECOND_TRANSFER',
+          severity: 'WARNING',
+          ipAddress: ip,
+          userAgent,
+          details: { orderCode, secondGatewayTxId: incomingGatewayTxId, surplusAmount: transferAmount }
+        });
+      }
+      return res.json({
+        success: true,
+        message: isDistinctSecondTransfer
+          ? 'Đơn đã PAID từ trước: Chặn xuất vé thứ 2 và đã ghi nhận khoản chuyển trùng nội dung (OVERPAID_DUPLICATE) vào sổ đối soát để hoàn tiền!'
+          : 'Đơn hàng này đã được thanh toán trước đó (Chặn giao dịch trùng).'
+      });
     }
 
     if (order.status === 'EXPIRED' || order.status === 'CANCELLED') {
       await conn.rollback();
-      return res.json({ success: false, message: `Đơn hàng đã ở trạng thái ${order.status}.` });
+      await recordPaymentLedger(pool, {
+        gateway: 'SEPAY',
+        gatewayTxId: sepayData.id ? `SEPAY-${sepayData.id}` : null,
+        orderId: order.id,
+        orderCode,
+        expectedAmount: order.amount,
+        receivedAmount: transferAmount,
+        reconciliationStatus: 'EXPIRED_LATE_PAYMENT',
+        rawContent: content
+      });
+      return res.json({ success: false, message: `Đơn hàng đã ở trạng thái ${order.status}. Đã ghi nhận vào sổ đối soát.` });
     }
 
     // Kiểm tra số tiền chuyển khoản
     if (transferAmount < Number(order.amount)) {
       await conn.rollback();
+      await recordPaymentLedger(pool, {
+        gateway: 'SEPAY',
+        gatewayTxId: sepayData.id ? `SEPAY-${sepayData.id}` : null,
+        orderId: order.id,
+        orderCode,
+        expectedAmount: order.amount,
+        receivedAmount: transferAmount,
+        reconciliationStatus: 'AMOUNT_MISMATCH',
+        rawContent: content
+      });
       console.warn(`[SePay Webhook] Số tiền không đủ: chuyển ${transferAmount}, cần ${order.amount}`);
-      return res.json({ success: false, message: 'Số tiền chuyển khoản không đủ.' });
+      return res.json({ success: false, message: 'Số tiền chuyển khoản không đủ. Đã chuyển sang sổ đối soát.' });
+    }
+
+    // Chặn mã giao dịch ngân hàng SePay trùng lặp ở cấp độ Unique Key
+    if (sepayData.id) {
+      const [dupTx] = await conn.execute(
+        'SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1',
+        [`SEPAY-${sepayData.id}`]
+      );
+      if (dupTx.length > 0) {
+        await conn.rollback();
+        return res.json({ success: true, message: 'Mã giao dịch SePay đã được xử lý trước đó (Idempotent).' });
+      }
     }
 
     // Lấy thông tin người mua vé
@@ -949,11 +1262,29 @@ router.post('/sepay-webhook', async (req, res) => {
 
     // Ký số ECDSA P-256 và xuất vé chính thức
     const ticketResult = await issueTicketOnPayment(conn, order, user);
+    await recordPaymentLedger(conn, {
+      gateway: 'SEPAY',
+      gatewayTxId: sepayData.id ? `SEPAY-${sepayData.id}` : `SEPAY-ORD-${orderCode}`,
+      orderId: order.id,
+      orderCode,
+      expectedAmount: order.amount,
+      receivedAmount: transferAmount,
+      reconciliationStatus: transferAmount > Number(order.amount) ? 'AMOUNT_MISMATCH' : 'MATCHED',
+      ticketId: ticketResult.id,
+      rawContent: content
+    });
 
     await conn.commit();
 
     // Tự động đôn người tiếp theo trong phòng chờ ảo
     cleanAndPromoteQueue(order.event_id).catch(err => console.error('[QueuePromote] Error:', err.message));
+    createUserNotification({
+      userId: order.user_id,
+      type: 'PAYMENT',
+      title: `SePay xác nhận thanh toán #${orderCode}`,
+      message: `Đã nhận ${Number(transferAmount).toLocaleString('vi-VN')} ₫. Vé ${ticketResult.ticket_code} (${ticketResult.event_title || ''}) đã sẵn sàng trong ví.`,
+      metadata: { orderCode, ticketId: ticketResult.id, ticketCode: ticketResult.ticket_code }
+    }).catch(() => {});
 
     await logSecurityEvent({
       userId: order.user_id,
@@ -1039,11 +1370,29 @@ router.post('/simulate-transfer', authenticateToken, async (req, res) => {
 
     // Xuất vé an toàn
     const ticketResult = await issueTicketOnPayment(conn, order, user);
+    await recordPaymentLedger(conn, {
+      gateway: 'SANDBOX',
+      gatewayTxId: `SIM-${order.order_code}`,
+      orderId: order.id,
+      orderCode: order.order_code,
+      expectedAmount: order.amount,
+      receivedAmount: order.amount,
+      reconciliationStatus: 'MATCHED',
+      ticketId: ticketResult.id,
+      rawContent: `SECURE ${order.order_code}`
+    });
 
     await conn.commit();
 
     // Kích hoạt hàng đợi đôn người tiếp theo
     cleanAndPromoteQueue(order.event_id).catch(err => console.error('[QueuePromote] Error:', err.message));
+    createUserNotification({
+      userId: order.user_id,
+      type: 'PAYMENT',
+      title: `Đặt vé thành công #${order.order_code}`,
+      message: `Vé ${ticketResult.ticket_code} (${ticketResult.event_title || ''}) đã được cấp phát vào ví của bạn.`,
+      metadata: { orderCode: order.order_code, ticketId: ticketResult.id, ticketCode: ticketResult.ticket_code }
+    }).catch(() => {});
 
     await logSecurityEvent({
       userId: order.user_id,
@@ -1107,6 +1456,616 @@ router.post('/cancel-order', authenticateToken, async (req, res) => {
     res.status(500).json({ success: false, error: 'Internal server error.' });
   } finally {
     conn.release();
+  }
+});
+
+/**
+ * 5b. Mô phỏng kịch bản: Tiền ĐÃ chuyển khoản về tài khoản MB Bank trên SePay thành công,
+ * NHƯNG thông báo Webhook từ SePay bị nghẽn mạng / rớt gói tin (Đơn hàng vẫn treo ở trạng thái PENDING).
+ * POST /api/payment/simulate-congested-webhook
+ */
+router.post('/simulate-congested-webhook', authenticateToken, async (req, res) => {
+  const { orderId, orderCode, customAmount } = req.body || {};
+  const { ip, userAgent } = getClientInfo(req);
+
+  if (!orderId && !orderCode) {
+    return res.status(400).json({ success: false, error: 'orderId or orderCode is required.' });
+  }
+
+  try {
+    const query = orderId
+      ? 'SELECT * FROM orders WHERE id = ?'
+      : 'SELECT * FROM orders WHERE order_code = ?';
+    const [rows] = await pool.execute(query, [orderId || orderCode]);
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Order not found.' });
+    }
+    const order = rows[0];
+    if (order.user_id !== req.user.id && !['STAFF', 'ORGANIZER', 'ADMIN'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, error: 'Access denied.' });
+    }
+
+    const amountIn = customAmount != null ? Number(customAmount) : Number(order.amount);
+    const bankTx = recordCongestedSepayBankTransfer({
+      orderCode: order.order_code,
+      amountIn,
+      accountNumber: BANK_ACCOUNT_NO,
+      bankBrandName: BANK_ID
+    });
+
+    await logSecurityEvent({
+      userId: req.user.id,
+      action: 'SEPAY_WEBHOOK_CONGESTION_SIMULATED',
+      severity: 'WARNING',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        orderId: order.id,
+        orderCode: order.order_code,
+        orderStatusStill: order.status,
+        sepayTxId: bankTx.id,
+        amountIn
+      }
+    });
+
+    return res.json({
+      success: true,
+      message: `Tiền (${amountIn.toLocaleString('vi-VN')} ₫) đã về sao kê MB Bank / SePay (Mã GD: FT-${bankTx.id}), nhưng Webhook bị nghẽn mạng nên đơn #${order.order_code} vẫn đang treo '${order.status}'!`,
+      data: {
+        orderId: order.id,
+        orderCode: order.order_code,
+        orderStatus: order.status,
+        expectedAmount: Number(order.amount),
+        settledBankTransaction: bankTx
+      }
+    });
+  } catch (err) {
+    console.error('[Payment Simulate Congested Webhook] Error:', err);
+    return res.status(500).json({ success: false, error: 'Internal server error.' });
+  }
+});
+
+/**
+ * 5c. Chủ động gọi API SePay (`GET https://my.sepay.vn/userapi/transactions/list`) để kiểm tra & khôi phục giao dịch
+ * khi thông báo Webhook bị nghẽn, tiền đã về ngân hàng nhưng đơn vẫn chưa báo PAID.
+ * POST /api/payment/verify-sepay
+ */
+router.post('/verify-sepay', authenticateToken, verifySepayRateLimiter, async (req, res) => {
+  const { orderId, orderCode } = req.body || {};
+  const { ip, userAgent } = getClientInfo(req);
+
+  if (!orderId && !orderCode) {
+    return res.status(400).json({ success: false, error: 'orderId or orderCode is required.' });
+  }
+
+  // Bước 1: Tra cứu thông tin đơn trước để lấy order_code chuẩn
+  let targetOrderCode = orderCode;
+  try {
+    const preQuery = orderId
+      ? 'SELECT id, order_code, user_id FROM orders WHERE id = ?'
+      : 'SELECT id, order_code, user_id FROM orders WHERE order_code = ?';
+    const [preRows] = await pool.execute(preQuery, [orderId || orderCode]);
+    if (preRows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Order not found.' });
+    }
+    if (preRows[0].user_id !== req.user.id && !['STAFF', 'ORGANIZER', 'ADMIN'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, error: 'Access denied.' });
+    }
+    targetOrderCode = preRows[0].order_code;
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Internal server error.' });
+  }
+
+  // Bước 2: Chủ động gọi REST API SePay kéo danh sách giao dịch ngân hàng mới nhất
+  const sepayLookup = await findSepayTransactionForOrderCode(targetOrderCode, BANK_ACCOUNT_NO);
+  const candidateTxs = sepayLookup.matchingTransactions || [];
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const lockQuery = orderId
+      ? 'SELECT * FROM orders WHERE id = ? FOR UPDATE'
+      : 'SELECT * FROM orders WHERE order_code = ? FOR UPDATE';
+    const [orderRows] = await conn.execute(lockQuery, [orderId || targetOrderCode]);
+    if (orderRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, error: 'Order not found.' });
+    }
+
+    const order = orderRows[0];
+
+    // Nếu đơn đã PAID trước đó -> kiểm tra xem có phát sinh giao dịch chuyển tiền thừa thứ 2 cùng nội dung không, rồi trả về vé hiện có
+    if (order.status === 'PAID' && order.ticket_id) {
+      for (const extraTx of candidateTxs) {
+        const extraGwId = `SEPAY-${extraTx.id}`;
+        const [seen] = await conn.execute('SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1', [extraGwId]);
+        if (seen.length === 0) {
+          await recordPaymentLedger(pool, {
+            gateway: 'SEPAY_API_PULL',
+            gatewayTxId: extraGwId,
+            orderId: order.id,
+            orderCode: order.order_code,
+            expectedAmount: order.amount,
+            receivedAmount: Number(extraTx.amount_in ?? extraTx.transferAmount ?? 0),
+            reconciliationStatus: 'OVERPAID_DUPLICATE',
+            ticketId: order.ticket_id,
+            rawContent: String(extraTx.transaction_content || extraTx.content || '')
+          });
+        }
+      }
+      const [ticketRows] = await conn.execute(
+        `SELECT t.id, t.ticket_code, t.event_id, t.status, t.issued_at, t.issued_timestamp,
+                t.server_signature, t.nonce, t.qr_secret_seed, t.device_bound_public_key,
+                e.title as event_title, e.location as event_location, e.start_time as event_start_time
+         FROM tickets t JOIN events e ON t.event_id = e.id WHERE t.id = ?`,
+        [order.ticket_id]
+      );
+      await conn.rollback();
+      return res.json({
+        success: true,
+        alreadyPaid: true,
+        foundOnSepay: true,
+        recoveredFromWebhookCongestion: false,
+        message: 'Đơn hàng này đã được xác nhận thanh toán và cấp vé.',
+        data: {
+          orderCode: order.order_code,
+          status: 'PAID',
+          sepayEndpoint: sepayLookup.endpointQueried,
+          ticket: ticketRows[0] || null
+        }
+      });
+    }
+
+    // Lọc lấy giao dịch SePay chưa từng được ghi sổ (Hỗ trợ khách lần 1 chuyển thiếu tiền, lần 2 chuyển lại đủ tiền cùng nội dung!)
+    let matchedTx = null;
+    for (const tx of candidateTxs) {
+      const gwId = `SEPAY-${tx.id}`;
+      const [seen] = await conn.execute('SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1', [gwId]);
+      if (seen.length === 0) {
+        matchedTx = tx;
+        break;
+      }
+    }
+    if (!matchedTx && candidateTxs.length > 0) {
+      matchedTx = candidateTxs[0];
+    }
+
+    // Nếu chưa tìm thấy tiền vào trên SePay
+    if (!matchedTx) {
+      await conn.rollback();
+      return res.json({
+        success: false,
+        foundOnSepay: false,
+        message: `Đã gọi SePay API kiểm tra sao kê TK ${BANK_ACCOUNT_NO}: Chưa thấy giao dịch tiền vào cho nội dung 'SECURE ${order.order_code}'.`,
+        data: {
+          orderCode: order.order_code,
+          status: order.status,
+          sepayEndpoint: sepayLookup.endpointQueried,
+          liveApiConfigured: sepayLookup.liveApiConfigured
+        }
+      });
+    }
+
+    const gatewayTxId = `SEPAY-${matchedTx.id}`;
+    const receivedAmount = Number(matchedTx.amount_in ?? matchedTx.transferAmount ?? 0);
+    const rawContent = String(matchedTx.transaction_content || matchedTx.content || `SECURE ${order.order_code}`);
+
+    // Chống tiêu thụ trùng 1 mã giao dịch SePay
+    const [existingLedger] = await conn.execute(
+      'SELECT id, reconciliation_status FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1',
+      [gatewayTxId]
+    );
+    if (existingLedger.length > 0) {
+      await conn.rollback();
+      return res.status(409).json({
+        success: false,
+        foundOnSepay: true,
+        errorCode: 'DUPLICATE_SEPAY_TX_BLOCKED',
+        error: `Giao dịch ngân hàng ${gatewayTxId} đã được đối soát trước đó (${existingLedger[0].reconciliation_status}). Chặn xuất vé trùng!`
+      });
+    }
+
+    // Kiểm tra chuyển thiếu tiền
+    if (receivedAmount < Number(order.amount)) {
+      await conn.rollback();
+      await recordPaymentLedger(pool, {
+        gateway: 'SEPAY_API_PULL',
+        gatewayTxId,
+        orderId: order.id,
+        orderCode: order.order_code,
+        expectedAmount: order.amount,
+        receivedAmount,
+        reconciliationStatus: 'AMOUNT_MISMATCH',
+        rawContent
+      });
+      await logSecurityEvent({
+        userId: order.user_id,
+        action: 'SEPAY_PULL_AMOUNT_MISMATCH',
+        severity: 'WARNING',
+        ipAddress: ip,
+        userAgent,
+        details: { orderCode: order.order_code, expected: Number(order.amount), receivedAmount, gatewayTxId }
+      });
+      return res.status(400).json({
+        success: false,
+        foundOnSepay: true,
+        errorCode: 'AMOUNT_MISMATCH',
+        error: `Phát hiện giao dịch trên SePay nhưng số tiền chuyển (${receivedAmount.toLocaleString('vi-VN')} ₫) nhỏ hơn giá vé (${Number(order.amount).toLocaleString('vi-VN')} ₫). Đã chuyển vào sổ đối soát!`
+      });
+    }
+
+    // Kiểm tra đơn đã hết hạn giữ ghế trước đó
+    if (order.status === 'EXPIRED' || order.status === 'CANCELLED') {
+      await conn.rollback();
+      await recordPaymentLedger(pool, {
+        gateway: 'SEPAY_API_PULL',
+        gatewayTxId,
+        orderId: order.id,
+        orderCode: order.order_code,
+        expectedAmount: order.amount,
+        receivedAmount,
+        reconciliationStatus: 'EXPIRED_LATE_PAYMENT',
+        rawContent
+      });
+      return res.status(400).json({
+        success: false,
+        foundOnSepay: true,
+        errorCode: 'EXPIRED_LATE_PAYMENT',
+        error: `Tìm thấy tiền về trên SePay nhưng đơn #${order.order_code} đã ở trạng thái ${order.status}. Hệ thống đã ghi vào sổ đối soát để hoàn tiền!`
+      });
+    }
+
+    // KHÔI PHỤC THÀNH CÔNG GIAO DỊCH BỊ NGHẼN WEBHOOK -> KÝ SỐ ECDSA P-256 & CẤP VÉ!
+    const [userRows] = await conn.execute(
+      'SELECT id, email, device_public_key FROM users WHERE id = ?',
+      [order.user_id]
+    );
+    const user = userRows[0];
+    const ticketResult = await issueTicketOnPayment(conn, order, user);
+
+    await recordPaymentLedger(conn, {
+      gateway: 'SEPAY_API_PULL',
+      gatewayTxId,
+      orderId: order.id,
+      orderCode: order.order_code,
+      expectedAmount: order.amount,
+      receivedAmount,
+      reconciliationStatus: receivedAmount > Number(order.amount) ? 'AMOUNT_MISMATCH' : 'MATCHED',
+      ticketId: ticketResult.id,
+      rawContent
+    });
+
+    await conn.commit();
+
+    cleanAndPromoteQueue(order.event_id).catch(() => {});
+    createUserNotification({
+      userId: order.user_id,
+      type: 'PAYMENT',
+      title: `Khôi phục giao dịch SePay #${order.order_code} thành công`,
+      message: `Hệ thống đã chủ động truy vấn SePay API, xác nhận khoản chuyển ${receivedAmount.toLocaleString('vi-VN')} ₫ và cấp vé ${ticketResult.ticket_code}.`,
+      metadata: { orderCode: order.order_code, ticketId: ticketResult.id, gatewayTxId }
+    }).catch(() => {});
+
+    await logSecurityEvent({
+      userId: order.user_id,
+      action: 'SEPAY_PULL_RECOVERY_SUCCESS',
+      severity: 'INFO',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        orderId: order.id,
+        orderCode: order.order_code,
+        gatewayTxId,
+        receivedAmount,
+        ticketId: ticketResult.id,
+        source: matchedTx.source
+      }
+    });
+
+    return res.json({
+      success: true,
+      foundOnSepay: true,
+      recoveredFromWebhookCongestion: true,
+      message: `Đã đối chiếu trực tiếp SePay (${gatewayTxId}): Xác nhận tiền đã về! Vé ${ticketResult.ticket_code} vừa được ký số ECDSA P-256 và cấp phát.`,
+      data: {
+        orderCode: order.order_code,
+        status: 'PAID',
+        gatewayTxId,
+        sepayEndpoint: sepayLookup.endpointQueried,
+        sepayTransaction: matchedTx,
+        ticket: ticketResult
+      }
+    });
+  } catch (err) {
+    await conn.rollback();
+    console.error('[Payment Verify SePay] Error:', err);
+    return res.status(500).json({ success: false, error: 'Internal server error during SePay verification.' });
+  } finally {
+    conn.release();
+  }
+});
+
+/**
+ * 6. Đối soát giao dịch tự động 3 bên: Sổ cái Ngân hàng (payment_transactions) ↔ Đơn hàng (orders) ↔ Vé cấp phát (tickets)
+ * GET /api/payment/reconciliation (RBAC: ORGANIZER, ADMIN)
+ */
+async function buildReconciliationReport() {
+  // Tự động đồng bộ các đơn PAID cũ (trước khi có bảng payment_transactions) vào sổ đối soát
+  await pool.execute(`
+    INSERT IGNORE INTO payment_transactions (
+      id, gateway, gateway_tx_id, order_id, order_code,
+      expected_amount, received_amount, reconciliation_status, ticket_id, raw_content, created_at
+    )
+    SELECT UUID(), 'LEGACY_SYNC', CONCAT('ORD-', o.order_code), o.id, o.order_code,
+           o.amount, o.amount, 'MATCHED', o.ticket_id, o.transfer_content, COALESCE(o.paid_at, o.created_at)
+    FROM orders o
+    WHERE o.status = 'PAID'
+      AND NOT EXISTS (
+        SELECT 1 FROM payment_transactions pt WHERE pt.order_id = o.id
+      )
+  `);
+
+  const [paidOrderStats] = await pool.execute(
+    `SELECT COUNT(*) as paidOrdersCount,
+            COALESCE(SUM(amount), 0) as totalOrderPaidAmount,
+            SUM(CASE WHEN ticket_id IS NULL THEN 1 ELSE 0 END) as paidOrdersWithoutTicket
+     FROM orders WHERE status = 'PAID'`
+  );
+
+  const [ledgerStats] = await pool.execute(
+    `SELECT COUNT(*) as totalBankTx,
+            SUM(CASE WHEN reconciliation_status = 'MATCHED' THEN 1 ELSE 0 END) as matchedCount,
+            SUM(CASE WHEN reconciliation_status IN ('AMOUNT_MISMATCH', 'EXPIRED_LATE_PAYMENT', 'ORPHAN_ORDER', 'OVERPAID_DUPLICATE') AND resolved = 0 THEN 1 ELSE 0 END) as discrepancyCount,
+            SUM(CASE WHEN reconciliation_status = 'DUPLICATE_IGNORED' THEN 1 ELSE 0 END) as duplicateBlockedCount,
+            COALESCE(SUM(CASE WHEN reconciliation_status = 'MATCHED' THEN received_amount ELSE 0 END), 0) as matchedBankAmount
+     FROM payment_transactions`
+  );
+
+  const [txRows] = await pool.execute(
+    `SELECT pt.id, pt.gateway, pt.gateway_tx_id, pt.order_id, pt.order_code,
+            pt.expected_amount, pt.received_amount, pt.reconciliation_status,
+            pt.ticket_id, pt.resolved, pt.raw_content, pt.created_at,
+            o.status as order_status, e.title as event_title, t.ticket_code
+     FROM payment_transactions pt
+     LEFT JOIN orders o ON pt.order_id = o.id
+     LEFT JOIN events e ON o.event_id = e.id
+     LEFT JOIN tickets t ON COALESCE(pt.ticket_id, o.ticket_id) = t.id
+     ORDER BY pt.created_at DESC
+     LIMIT 40`
+  );
+
+  const os = paidOrderStats[0] || {};
+  const ls = ledgerStats[0] || {};
+  const totalOrderPaidAmount = Number(os.totalOrderPaidAmount || 0);
+  const matchedBankAmount = Number(ls.matchedBankAmount || 0);
+  const paidWithoutTicket = Number(os.paidOrdersWithoutTicket || 0);
+  const discrepancyCount = Number(ls.discrepancyCount || 0);
+
+  return {
+    summary: {
+      totalBankTx: Number(ls.totalBankTx || 0),
+      matchedCount: Number(ls.matchedCount || 0),
+      discrepancyCount,
+      duplicateBlockedCount: Number(ls.duplicateBlockedCount || 0),
+      matchedBankAmount,
+      totalOrderPaidAmount,
+      paidOrdersCount: Number(os.paidOrdersCount || 0),
+      paidOrdersWithoutTicket: paidWithoutTicket,
+      ledgerBalanced: Math.abs(totalOrderPaidAmount - matchedBankAmount) < 1 && paidWithoutTicket === 0 && discrepancyCount === 0
+    },
+    transactions: txRows.map(r => ({
+      id: r.id,
+      gateway: r.gateway,
+      gatewayTxId: r.gateway_tx_id,
+      orderId: r.order_id,
+      orderCode: r.order_code,
+      expectedAmount: Number(r.expected_amount || 0),
+      receivedAmount: Number(r.received_amount || 0),
+      reconciliationStatus: r.reconciliation_status,
+      resolved: Boolean(r.resolved),
+      orderStatus: r.order_status || 'UNKNOWN',
+      eventTitle: r.event_title || 'Giao dịch vãng lai / Không rõ sự kiện',
+      ticketCode: r.ticket_code || null,
+      rawContent: r.raw_content,
+      createdAt: r.created_at
+    }))
+  };
+}
+
+router.get('/reconciliation', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN'), async (req, res) => {
+  try {
+    const report = await buildReconciliationReport();
+    res.json({ success: true, data: report });
+  } catch (err) {
+    console.error('[Payment Reconciliation] Error:', err);
+    res.status(500).json({ success: false, error: 'Internal server error.' });
+  }
+});
+
+/**
+ * Quét đồng bộ chủ động từ SePay API: Tự động phát hiện các giao dịch tiền đã về sao kê ngân hàng
+ * nhưng bị rớt/nghẽn Webhook để tự động cấp vé (nếu đơn còn PENDING & đủ tiền) hoặc gắn cờ lệch đối soát.
+ */
+async function sweepSepayStatementForDroppedWebhooks() {
+  let recoveredOrdersCount = 0;
+  let newlyFlaggedAnomalies = 0;
+
+  const pulled = await pullRecentSepayTransactions({ accountNumber: BANK_ACCOUNT_NO, limit: 35 });
+  for (const tx of pulled.transactions) {
+    const amountIn = Number(tx.amount_in ?? tx.transferAmount ?? 0);
+    if (amountIn <= 0 || tx.id == null) continue;
+
+    const gatewayTxId = `SEPAY-${tx.id}`;
+    const [exists] = await pool.execute(
+      'SELECT id FROM payment_transactions WHERE gateway_tx_id = ? LIMIT 1',
+      [gatewayTxId]
+    );
+    if (exists.length > 0) continue;
+
+    const rawContent = String(tx.transaction_content || tx.content || '');
+    const orderCode = extractOrderCodeFromContent(rawContent);
+    if (!orderCode) continue;
+
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [ordRows] = await conn.execute('SELECT * FROM orders WHERE order_code = ? FOR UPDATE', [orderCode]);
+      if (ordRows.length === 0) {
+        await conn.rollback();
+        await recordPaymentLedger(pool, {
+          gateway: 'SEPAY_API_PULL',
+          gatewayTxId,
+          orderCode,
+          expectedAmount: 0,
+          receivedAmount: amountIn,
+          reconciliationStatus: 'ORPHAN_ORDER',
+          rawContent
+        });
+        newlyFlaggedAnomalies++;
+        continue;
+      }
+
+      const order = ordRows[0];
+      if (order.status === 'PAID') {
+        await conn.rollback();
+        // Giao dịch ngân hàng MỚI (gatewayTxId chưa có trong sổ) nhưng đơn đã PAID -> Chuyển tiền trùng nội dung lần 2, cần hoàn tiền!
+        await recordPaymentLedger(pool, {
+          gateway: 'SEPAY_API_PULL',
+          gatewayTxId,
+          orderId: order.id,
+          orderCode,
+          expectedAmount: order.amount,
+          receivedAmount: amountIn,
+          reconciliationStatus: 'OVERPAID_DUPLICATE',
+          ticketId: order.ticket_id,
+          rawContent
+        });
+        newlyFlaggedAnomalies++;
+        continue;
+      }
+
+      if (amountIn < Number(order.amount)) {
+        await conn.rollback();
+        await recordPaymentLedger(pool, {
+          gateway: 'SEPAY_API_PULL',
+          gatewayTxId,
+          orderId: order.id,
+          orderCode,
+          expectedAmount: order.amount,
+          receivedAmount: amountIn,
+          reconciliationStatus: 'AMOUNT_MISMATCH',
+          rawContent
+        });
+        newlyFlaggedAnomalies++;
+        continue;
+      }
+
+      if (order.status === 'EXPIRED' || order.status === 'CANCELLED') {
+        await conn.rollback();
+        await recordPaymentLedger(pool, {
+          gateway: 'SEPAY_API_PULL',
+          gatewayTxId,
+          orderId: order.id,
+          orderCode,
+          expectedAmount: order.amount,
+          receivedAmount: amountIn,
+          reconciliationStatus: 'EXPIRED_LATE_PAYMENT',
+          rawContent
+        });
+        newlyFlaggedAnomalies++;
+        continue;
+      }
+
+      // Đơn đang PENDING bị nghẽn Webhook + Tiền về đủ -> Tự động khôi phục & cấp vé!
+      const [uRows] = await conn.execute('SELECT id, email, device_public_key FROM users WHERE id = ?', [order.user_id]);
+      const ticketResult = await issueTicketOnPayment(conn, order, uRows[0]);
+      await recordPaymentLedger(conn, {
+        gateway: 'SEPAY_API_PULL',
+        gatewayTxId,
+        orderId: order.id,
+        orderCode,
+        expectedAmount: order.amount,
+        receivedAmount: amountIn,
+        reconciliationStatus: amountIn > Number(order.amount) ? 'AMOUNT_MISMATCH' : 'MATCHED',
+        ticketId: ticketResult.id,
+        rawContent
+      });
+      await conn.commit();
+      recoveredOrdersCount++;
+
+      createUserNotification({
+        userId: order.user_id,
+        type: 'PAYMENT',
+        title: `Đối soát SePay tự động cấp vé #${orderCode}`,
+        message: `Hệ thống đối soát SePay đã khôi phục giao dịch bị nghẽn thông báo và cấp vé ${ticketResult.ticket_code}.`,
+        metadata: { orderCode, ticketId: ticketResult.id, gatewayTxId }
+      }).catch(() => {});
+    } catch (e) {
+      await conn.rollback();
+    } finally {
+      conn.release();
+    }
+  }
+
+  return {
+    recoveredOrdersCount,
+    newlyFlaggedAnomalies,
+    liveApiConfigured: pulled.liveApiConfigured
+  };
+}
+
+/**
+ * Chạy phiên đối soát chủ động (Quét SePay API Pull + Đối chiếu 3 sổ cái) hoặc xử lý giao dịch lệch
+ * POST /api/payment/reconciliation/run
+ */
+router.post('/reconciliation/run', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN'), async (req, res) => {
+  const { resolveTxId } = req.body || {};
+  const { ip, userAgent } = getClientInfo(req);
+
+  try {
+    if (resolveTxId) {
+      await pool.execute(
+        'UPDATE payment_transactions SET resolved = 1 WHERE id = ?',
+        [resolveTxId]
+      );
+    }
+
+    const sweepResult = await sweepSepayStatementForDroppedWebhooks();
+    const report = await buildReconciliationReport();
+    report.summary.recoveredOrdersCount = sweepResult.recoveredOrdersCount;
+
+    await logSecurityEvent({
+      userId: req.user.id,
+      action: resolveTxId ? 'PAYMENT_DISCREPANCY_RESOLVED' : 'PAYMENT_RECONCILIATION_EXECUTED',
+      severity: 'INFO',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        resolveTxId: resolveTxId || null,
+        recoveredFromSepayPull: sweepResult.recoveredOrdersCount,
+        newlyFlaggedAnomalies: sweepResult.newlyFlaggedAnomalies,
+        matchedCount: report.summary.matchedCount,
+        discrepancyCount: report.summary.discrepancyCount,
+        duplicateBlockedCount: report.summary.duplicateBlockedCount,
+        ledgerBalanced: report.summary.ledgerBalanced
+      }
+    });
+
+    const recoveryNote = sweepResult.recoveredOrdersCount > 0
+      ? ` Đã tự động khôi phục & xuất vé cho ${sweepResult.recoveredOrdersCount} đơn bị nghẽn Webhook từ SePay!`
+      : '';
+
+    res.json({
+      success: true,
+      message: resolveTxId
+        ? 'Đã xác nhận xử lý chênh lệch giao dịch trên sổ đối soát.'
+        : `Đã hoàn tất đối soát 3 bên & đồng bộ sao kê SePay.${recoveryNote}`,
+      data: report
+    });
+  } catch (err) {
+    console.error('[Payment Reconciliation Run] Error:', err);
+    res.status(500).json({ success: false, error: 'Internal server error.' });
   }
 });
 

@@ -63,6 +63,24 @@ class SecurePreferences(private val context: Context) {
 
     fun isBiometricEnabled(): Boolean = prefs.getBoolean("biometric_enabled", true)
 
+    fun setSecurityAlertsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("security_alerts_enabled", enabled).apply()
+    }
+
+    fun isSecurityAlertsEnabled(): Boolean = prefs.getBoolean("security_alerts_enabled", true)
+
+    fun saveServerBaseUrl(url: String) {
+        prefs.edit().putString("custom_server_base_url", url).apply()
+    }
+
+    fun getServerBaseUrl(): String? = prefs.getString("custom_server_base_url", null)
+
+    fun saveDynamicTlsSpkiPin(pin: String) {
+        prefs.edit().putString("dynamic_tls_spki_pin", pin).apply()
+    }
+
+    fun getDynamicTlsSpkiPin(): String? = prefs.getString("dynamic_tls_spki_pin", null)
+
     fun getRefreshToken(): String? = prefs.getString("refresh_token", null)
 
     fun getTokenIssuedAt(): Long = prefs.getLong("token_issued_at", 0L)

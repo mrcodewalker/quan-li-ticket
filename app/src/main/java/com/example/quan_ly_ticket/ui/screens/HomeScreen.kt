@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.api.ApiClient
 import com.example.quan_ly_ticket.data.local.SecurePreferences
+import com.example.quan_ly_ticket.data.model.ChangePasswordRequest
 import com.example.quan_ly_ticket.data.model.CreateOrderData
 import com.example.quan_ly_ticket.data.model.CreateOrderRequest
 import com.example.quan_ly_ticket.data.model.Event
@@ -50,9 +51,12 @@ import com.example.quan_ly_ticket.data.model.QueueData
 import com.example.quan_ly_ticket.data.model.RefreshTokenRequest
 import com.example.quan_ly_ticket.data.model.Ticket
 import com.example.quan_ly_ticket.data.model.TicketAvailability
+import com.example.quan_ly_ticket.data.model.UpdateProfileRequest
+import com.example.quan_ly_ticket.data.model.UserNotificationItem
 import com.example.quan_ly_ticket.data.model.availabilityAt
 import com.example.quan_ly_ticket.data.model.isDiscoverableAt
 import com.example.quan_ly_ticket.security.KeystoreManager
+import com.example.quan_ly_ticket.security.NotificationHelper
 import com.example.quan_ly_ticket.security.SecurityCheck
 import com.example.quan_ly_ticket.ui.components.CryptoTerminalBox
 import com.example.quan_ly_ticket.ui.components.EventCardSkeleton
@@ -88,8 +92,9 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val securePrefs = remember { SecurePreferences(context) }
     val userRole = remember { securePrefs.getUserRole() ?: "CUSTOMER" }
-    val userName = remember { securePrefs.getUserFullName()?.ifBlank { "Nguyễn Minh Anh" } ?: "Nguyễn Minh Anh" }
+    var userName by remember { mutableStateOf(securePrefs.getUserFullName()?.ifBlank { "Nguyễn Minh Anh" } ?: "Nguyễn Minh Anh") }
     val userEmail = remember { securePrefs.getUserEmail()?.ifBlank { "customer@secureticket.com" } ?: "customer@secureticket.com" }
+    var userPhone by remember { mutableStateOf(securePrefs.getUserPhone() ?: "0988.765.432") }
     val ticketVault = remember { com.example.quan_ly_ticket.data.local.EncryptedTicketVault(context) }
 
     var events by remember { mutableStateOf<List<Event>>(emptyList()) }
@@ -103,6 +108,30 @@ fun HomeScreen(
     var showOrderHistorySheet by remember { mutableStateOf(false) }
     var orderHistory by remember { mutableStateOf<List<OrderHistoryItem>>(emptyList()) }
     var isLoadingOrders by remember { mutableStateOf(false) }
+
+    // Notifications & Profile management state
+    var notifications by remember { mutableStateOf<List<UserNotificationItem>>(emptyList()) }
+    var unreadNotifCount by remember { mutableIntStateOf(0) }
+    var showNotificationSheet by remember { mutableStateOf(false) }
+    var showProfileEditSheet by remember { mutableStateOf(false) }
+
+    suspend fun syncNotifications(isInitial: Boolean = false) {
+        try {
+            val notifRes = ApiClient.getService(context).getNotifications()
+            val payload = notifRes.body()?.data
+            if (notifRes.isSuccessful && payload != null) {
+                notifications = payload.notifications
+                unreadNotifCount = payload.unreadCount
+                NotificationHelper.dispatchNewSystemNotifications(
+                    context = context,
+                    items = payload.notifications,
+                    isInitialSeed = isInitial
+                )
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+    }
 
     fun loadOrderHistory() {
         isLoadingOrders = true
@@ -122,7 +151,7 @@ fun HomeScreen(
 
     // Settings state
     var biometricEnabled by remember { mutableStateOf(securePrefs.isBiometricEnabled()) }
-    var securityAlertsEnabled by remember { mutableStateOf(true) }
+    var securityAlertsEnabled by remember { mutableStateOf(securePrefs.isSecurityAlertsEnabled()) }
     var showLogoutConfirmation by remember { mutableStateOf(false) }
 
     fun refreshData() {
@@ -149,6 +178,7 @@ fun HomeScreen(
                         myTickets = cached
                     }
                 }
+                syncNotifications(isInitial = !hasLoadedInitialTickets)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 val cached = withContext(Dispatchers.IO) { ticketVault.loadTicketsDecrypted() }
@@ -219,6 +249,7 @@ fun HomeScreen(
                         }
                     }
                 }
+                syncNotifications(isInitial = false)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
             }
@@ -284,9 +315,14 @@ fun HomeScreen(
                         userName = userName,
                         userRole = userRole,
                         ticketCount = activeTicketCount,
+                        unreadNotificationCount = unreadNotifCount,
                         events = discoverableEvents,
                         isLoading = isLoading,
                         onRefresh = { refreshData() },
+                        onOpenNotifications = {
+                            scope.launch { syncNotifications(false) }
+                            showNotificationSheet = true
+                        },
                         onOpenSettings = { onSelectTab(NavigationTab.SETTINGS) },
                         onOpenTickets = { onSelectTab(NavigationTab.TICKETS) },
                         onOpenOrders = {
@@ -318,6 +354,7 @@ fun HomeScreen(
                     NavigationTab.SETTINGS -> SettingsView(
                         userName = userName,
                         userEmail = userEmail,
+                        unreadNotificationCount = unreadNotifCount,
                         securePrefs = securePrefs,
                         biometricEnabled = biometricEnabled,
                         onToggleBiometric = { enabled ->
@@ -335,7 +372,15 @@ fun HomeScreen(
                             }
                         },
                         securityAlertsEnabled = securityAlertsEnabled,
-                        onToggleSecurityAlerts = { securityAlertsEnabled = it },
+                        onToggleSecurityAlerts = { enabled ->
+                            securityAlertsEnabled = enabled
+                            securePrefs.setSecurityAlertsEnabled(enabled)
+                        },
+                        onOpenProfileEdit = { showProfileEditSheet = true },
+                        onOpenNotifications = {
+                            scope.launch { syncNotifications(false) }
+                            showNotificationSheet = true
+                        },
                         onLogoutClick = { showLogoutConfirmation = true }
                     )
                 }
@@ -579,6 +624,264 @@ fun HomeScreen(
             }
         }
     }
+
+    // Bottom Sheet Trung tâm Thông báo Giao dịch & Bảo mật (In-App + System Notification Sync)
+    if (showNotificationSheet) {
+        @OptIn(ExperimentalMaterial3Api::class)
+        ModalBottomSheet(
+            onDismissRequest = { showNotificationSheet = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Thông báo & Biến động ($unreadNotifCount mới)",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextDark
+                    )
+                    if (unreadNotifCount > 0) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                try {
+                                    ApiClient.getService(context).markAllNotificationsRead()
+                                    notifications = notifications.map { it.copy(isRead = true) }
+                                    unreadNotifCount = 0
+                                } catch (_: Exception) {}
+                            }
+                        }) {
+                            Text("Đọc tất cả", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryBlue)
+                        }
+                    }
+                }
+
+                if (notifications.isEmpty()) {
+                    Text(
+                        "Chưa có thông báo giao dịch hoặc cảnh báo bảo mật nào.",
+                        fontSize = 12.sp,
+                        color = TextMuted,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                } else {
+                    notifications.forEach { n ->
+                        val (accentFg, accentBg) = when (n.type) {
+                            "PAYMENT" -> SuccessFg to SuccessBg
+                            "TRANSFER_IN", "TRANSFER_OUT" -> PrimaryBlue to InfoBg
+                            "CHECKIN" -> AccentTeal to MintBg
+                            "SECURITY" -> WarningFg to WarningBg
+                            else -> TextDark to Color(0xFFF1F5F9)
+                        }
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(15.dp),
+                            backgroundColor = if (!n.isRead) Color(0xFFF8FAFF) else Color.White,
+                            borderColor = if (!n.isRead) InfoBorder else BorderLight,
+                            onClick = {
+                                if (!n.isRead) {
+                                    scope.launch {
+                                        try {
+                                            ApiClient.getService(context).markNotificationRead(n.id)
+                                            notifications = notifications.map {
+                                                if (it.id == n.id) it.copy(isRead = true) else it
+                                            }
+                                            unreadNotifCount = (unreadNotifCount - 1).coerceAtLeast(0)
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(shape = RoundedCornerShape(6.dp), color = accentBg) {
+                                        Text(
+                                            text = n.type,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = accentFg,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = formatEventTime(n.createdAt) ?: "",
+                                        fontSize = 10.sp,
+                                        color = TextSubtle
+                                    )
+                                }
+                                Text(
+                                    text = n.title,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (!n.isRead) FontWeight.ExtraBold else FontWeight.Bold,
+                                    color = TextDark
+                                )
+                                Text(
+                                    text = n.message,
+                                    fontSize = 11.5.sp,
+                                    color = TextMuted,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+            }
+        }
+    }
+
+    // Bottom Sheet Cập nhật Hồ sơ Cá nhân (PII AES-256-GCM) & Đổi Mật khẩu
+    if (showProfileEditSheet) {
+        var editName by remember { mutableStateOf(userName) }
+        var editPhone by remember { mutableStateOf(userPhone) }
+        var currPwd by remember { mutableStateOf("") }
+        var newPwd by remember { mutableStateOf("") }
+        var isSavingProfile by remember { mutableStateOf(false) }
+
+        @OptIn(ExperimentalMaterial3Api::class)
+        ModalBottomSheet(
+            onDismissRequest = { if (!isSavingProfile) showProfileEditSheet = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 28.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Quản lý Tài khoản & Bảo mật", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
+                Text(
+                    "Số điện thoại được mã hóa đầu cuối bằng AES-256-GCM trên cả cơ sở dữ liệu và AndroidKeyStore Vault.",
+                    fontSize = 11.sp,
+                    color = TextMuted
+                )
+                OutlinedTextField(
+                    value = editName,
+                    onValueChange = { editName = it },
+                    label = { Text("Họ và tên") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                OutlinedTextField(
+                    value = editPhone,
+                    onValueChange = { editPhone = it },
+                    label = { Text("Số điện thoại (AES-256-GCM)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Button(
+                    onClick = {
+                        if (editName.isBlank()) return@Button
+                        isSavingProfile = true
+                        scope.launch {
+                            try {
+                                val res = ApiClient.getService(context).updateProfile(
+                                    UpdateProfileRequest(editName.trim(), editPhone.trim().ifBlank { null })
+                                )
+                                if (res.isSuccessful && res.body()?.success == true) {
+                                    userName = editName.trim()
+                                    userPhone = editPhone.trim()
+                                    securePrefs.saveUser(
+                                        id = securePrefs.getUserId() ?: "",
+                                        email = userEmail,
+                                        fullName = userName,
+                                        role = userRole,
+                                        phone = userPhone
+                                    )
+                                    Toast.makeText(context, "Đã lưu hồ sơ cá nhân!", Toast.LENGTH_SHORT).show()
+                                    showProfileEditSheet = false
+                                } else {
+                                    Toast.makeText(context, res.body()?.error ?: "Lỗi cập nhật", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                Toast.makeText(context, "Lỗi: ${e.message}", Toast.LENGTH_SHORT).show()
+                            } finally {
+                                isSavingProfile = false
+                            }
+                        }
+                    },
+                    enabled = !isSavingProfile,
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                ) {
+                    Text("Lưu thông tin cá nhân", fontWeight = FontWeight.Bold)
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = BorderLight)
+                Text("Đổi mật khẩu đăng nhập", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextDark)
+                OutlinedTextField(
+                    value = currPwd,
+                    onValueChange = { currPwd = it },
+                    label = { Text("Mật khẩu hiện tại") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                OutlinedTextField(
+                    value = newPwd,
+                    onValueChange = { newPwd = it },
+                    label = { Text("Mật khẩu mới (>= 8 ký tự)") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                OutlinedButton(
+                    onClick = {
+                        if (currPwd.isBlank() || newPwd.length < 8) {
+                            Toast.makeText(context, "Mật khẩu mới phải từ 8 ký tự trở lên.", Toast.LENGTH_SHORT).show()
+                            return@OutlinedButton
+                        }
+                        isSavingProfile = true
+                        scope.launch {
+                            try {
+                                val res = ApiClient.getService(context).changePassword(
+                                    ChangePasswordRequest(currPwd, newPwd)
+                                )
+                                if (res.isSuccessful && res.body()?.success == true) {
+                                    Toast.makeText(context, "Đổi mật khẩu thành công!", Toast.LENGTH_LONG).show()
+                                    showProfileEditSheet = false
+                                } else {
+                                    Toast.makeText(context, res.body()?.error ?: "Mật khẩu hiện tại không đúng", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                Toast.makeText(context, "Lỗi: ${e.message}", Toast.LENGTH_SHORT).show()
+                            } finally {
+                                isSavingProfile = false
+                            }
+                        }
+                    },
+                    enabled = !isSavingProfile,
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Cập nhật mật khẩu", fontWeight = FontWeight.Bold, color = PrimaryNavy)
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -590,9 +893,11 @@ private fun HomeMainView(
     userName: String,
     userRole: String,
     ticketCount: Int,
+    unreadNotificationCount: Int = 0,
     events: List<Event>,
     isLoading: Boolean,
     onRefresh: () -> Unit,
+    onOpenNotifications: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenTickets: () -> Unit,
     onOpenOrders: () -> Unit,
@@ -664,15 +969,47 @@ private fun HomeMainView(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(PrimaryNavy)
-                    .clickable { onOpenSettings() },
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(initials, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White)
+                        .border(1.dp, BorderLight, RoundedCornerShape(12.dp))
+                        .clickable { onOpenNotifications() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Notifications,
+                        contentDescription = "Thông báo",
+                        tint = PrimaryNavy,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    if (unreadNotificationCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(DangerFg)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PrimaryNavy)
+                        .clickable { onOpenSettings() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(initials, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                }
             }
         }
 
@@ -1354,11 +1691,14 @@ private fun TicketsWalletView(
 private fun SettingsView(
     userName: String,
     userEmail: String,
+    unreadNotificationCount: Int = 0,
     securePrefs: SecurePreferences,
     biometricEnabled: Boolean,
     onToggleBiometric: (Boolean) -> Unit,
     securityAlertsEnabled: Boolean,
     onToggleSecurityAlerts: (Boolean) -> Unit,
+    onOpenProfileEdit: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
     onLogoutClick: () -> Unit
 ) {
     Column(
@@ -1387,13 +1727,14 @@ private fun SettingsView(
             )
         }
 
-        // User Account Card (Matching preview)
+        // User Account Card (Chạm để chỉnh sửa hồ sơ & đổi mật khẩu)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(23.dp))
                 .background(PrimaryNavy)
                 .shadow(elevation = 12.dp, shape = RoundedCornerShape(23.dp), ambientColor = Color(0x33203E9A), spotColor = Color(0x33203E9A))
+                .clickable { onOpenProfileEdit() }
                 .padding(17.dp)
         ) {
             Row(
@@ -1557,6 +1898,73 @@ private fun SettingsView(
             shape = RoundedCornerShape(18.dp)
         ) {
             Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenNotifications() }
+                        .padding(horizontal = 15.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NotificationsActive,
+                        contentDescription = null,
+                        tint = PrimaryBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Hộp thư thông báo giao dịch",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextDark,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$unreadNotificationCount chưa đọc",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (unreadNotificationCount > 0) DangerFg else TextMuted
+                    )
+                }
+
+                HorizontalDivider(color = BorderLight)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 15.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Https,
+                        contentDescription = null,
+                        tint = SuccessFg,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ghim chứng chỉ TLS (SPKI SHA-256)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextDark
+                        )
+                        Text(
+                            text = ApiClient.PRIMARY_SERVER_SPKI_PIN.take(30) + "...",
+                            fontSize = 10.sp,
+                            color = TextMuted
+                        )
+                    }
+                    Text(
+                        text = if (ApiClient.baseUrl.startsWith("https://")) "ACTIVE" else "READY",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (ApiClient.baseUrl.startsWith("https://")) SuccessFg else PrimaryBlue
+                    )
+                }
+
+                HorizontalDivider(color = BorderLight)
+
                 // About item
                 Row(
                     modifier = Modifier

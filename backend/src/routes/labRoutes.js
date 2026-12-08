@@ -8,7 +8,11 @@ import {
   generateSecureNonce
 } from '../services/cryptoService.js';
 import { logSecurityEvent } from '../services/auditService.js';
-import { getClientInfo } from '../middlewares/authMiddleware.js';
+import { authenticateToken, getClientInfo } from '../middlewares/authMiddleware.js';
+import { ensureTlsCredentials } from '../services/tlsService.js';
+import { generateVietQrEmvco } from '../services/vietqrService.js';
+import { generateUniqueOrderCode } from '../services/sepayService.js';
+import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
 
@@ -521,6 +525,148 @@ router.post('/bruteforce-sim', async (req, res) => {
     defenseSummary: 'Đã kích hoạt đồng thời Account Lockout (HTTP 423 - 15 phút) và IP Rate Limiter (HTTP 429)!',
     note: 'Mô phỏng trên hộp cát cô lập để không làm khóa IP máy thuyết trình của bạn.',
     attackTimeline: timeline
+  });
+});
+
+/**
+ * 6. POST /api/lab/create-sandbox-order
+ * Tạo nhanh đơn hàng VietQR PENDING (có hỗ trợ kiểm chứng Idempotency-Key chống tạo đơn trùng)
+ * để trình diễn kịch bản Nghẽn Webhook SePay -> Gọi API SePay Pull & Đối soát 3 bên ngay trên trình duyệt PC.
+ */
+router.post('/create-sandbox-order', authenticateToken, async (req, res) => {
+  const { idempotencyKey } = req.body || {};
+  const BANK_ID = process.env.BANK_ID || 'MB';
+  const BANK_BIN = process.env.BANK_BIN || '970422';
+  const BANK_ACCOUNT_NO = process.env.BANK_ACCOUNT_NO || '0696961698888';
+  const BANK_ACCOUNT_NAME = process.env.BANK_ACCOUNT_NAME || 'MB BANK';
+
+  try {
+    const cleanIdem = idempotencyKey ? String(idempotencyKey).trim().slice(0, 64) : null;
+    if (cleanIdem) {
+      const [existing] = await pool.execute(
+        `SELECT o.*, e.title as event_title
+         FROM orders o JOIN events e ON o.event_id = e.id
+         WHERE o.idempotency_key = ? AND o.user_id = ? LIMIT 1`,
+        [cleanIdem, req.user.id]
+      );
+      if (existing.length > 0) {
+        const eo = existing[0];
+        return res.status(200).json({
+          success: true,
+          idempotentReplay: true,
+          message: `Chặn tạo đơn trùng (Idempotency-Key '${cleanIdem}'): Giữ nguyên đơn #${eo.order_code}, KHÔNG trừ kho vé lần 2!`,
+          data: {
+            orderId: eo.id,
+            orderCode: eo.order_code,
+            eventId: eo.event_id,
+            eventTitle: eo.event_title,
+            amount: Number(eo.amount),
+            status: eo.status,
+            idempotencyKey: cleanIdem
+          }
+        });
+      }
+    }
+
+    const [events] = await pool.execute(
+      `SELECT id, title, ticket_price FROM events WHERE status IN ('UPCOMING', 'ONGOING') AND available_tickets > 0 ORDER BY start_time ASC LIMIT 1`
+    );
+    if (events.length === 0) {
+      return res.status(404).json({ success: false, error: 'Không có sự kiện đang mở bán để tạo đơn mẫu.' });
+    }
+    const ev = events[0];
+    const orderId = uuidv4();
+    const orderCode = await generateUniqueOrderCode(pool);
+    const transferContent = `SECURE ${orderCode}`;
+    const amount = Number(ev.ticket_price || 2000);
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    const qrPayload = generateVietQrEmvco({
+      bankBin: BANK_BIN,
+      accountNo: BANK_ACCOUNT_NO,
+      amount,
+      memo: transferContent
+    });
+    const qrImageUrl = `https://img.vietqr.io/image/${BANK_ID}-${BANK_ACCOUNT_NO}-compact2.png?amount=${amount}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(BANK_ACCOUNT_NAME)}`;
+
+    await pool.execute(
+      `INSERT INTO orders (
+        id, order_code, event_id, user_id, amount, status, payment_method,
+        qr_image_url, transfer_content, expires_at, seat_zone, seat_number, idempotency_key
+      ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'VIETQR', ?, ?, ?, 'VIP-A', '18', ?)`,
+      [orderId, orderCode, ev.id, req.user.id, amount, qrImageUrl, transferContent, expiresAt, cleanIdem]
+    );
+
+    return res.status(201).json({
+      success: true,
+      idempotentReplay: false,
+      message: `Đã tạo đơn VietQR #${orderCode} (${amount.toLocaleString('vi-VN')} ₫) ở trạng thái PENDING.`,
+      data: {
+        orderId,
+        orderCode,
+        eventId: ev.id,
+        eventTitle: ev.title,
+        amount,
+        status: 'PENDING',
+        transferContent,
+        qrPayload,
+        idempotencyKey: cleanIdem
+      }
+    });
+  } catch (err) {
+    console.error('[Lab] create-sandbox-order error:', err);
+    return res.status(500).json({ success: false, error: 'Lỗi tạo đơn thử nghiệm trên Lab.' });
+  }
+});
+
+/**
+ * 7. POST /api/lab/tls-pin-sim
+ * Mô phỏng đối chiếu Ghim chứng chỉ TLS (SPKI SHA-256 Pinning):
+ * - VALID_PIN: Chứng chỉ X.509 ECDSA P-256 thật của Server khớp với mã ghim trên Android
+ * - MITM_PROXY: Proxy nghe lén (Burp Suite / Mitmproxy) tự ký chứng chỉ CA giả -> Sai mã băm SPKI -> Chặn ngay ở tầng Socket!
+ */
+router.post('/tls-pin-sim', async (req, res) => {
+  const { scenario = 'VALID_PIN' } = req.body || {};
+  const { ip, userAgent } = getClientInfo(req);
+  const tls = ensureTlsCredentials();
+  const pinnedSet = [
+    tls.spkiPinSha256,
+    'sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M='
+  ];
+
+  if (scenario === 'MITM_PROXY') {
+    const mitmKeyPair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const mitmSpkiDer = mitmKeyPair.publicKey.export({ type: 'spki', format: 'der' });
+    const mitmPin = 'sha256/' + crypto.createHash('sha256').update(mitmSpkiDer).digest('base64');
+
+    await logSecurityEvent({
+      action: 'TLS_PINNING_MITM_BLOCKED',
+      severity: 'CRITICAL',
+      ipAddress: ip,
+      userAgent,
+      details: { presentedPin: mitmPin, expectedPrimaryPin: tls.spkiPinSha256 }
+    });
+
+    return res.status(403).json({
+      success: false,
+      scenario,
+      mitmBlocked: true,
+      exception: 'javax.net.ssl.SSLPeerUnverifiedException: Certificate pinning failure!',
+      peerPresentedSpki: mitmPin,
+      androidPinnedSet: pinnedSet,
+      verdict: 'CHẶN ĐỨNG MITM PROXY: Khóa công khai SPKI của chứng chỉ Burp Suite không khớp danh sách Pin trong OkHttp & network_security_config.xml!'
+    });
+  }
+
+  return res.json({
+    success: true,
+    scenario,
+    mitmBlocked: false,
+    tlsProtocol: 'TLSv1.3 (TLS_AES_256_GCM_SHA384)',
+    httpsPort: Number(process.env.HTTPS_PORT || 5443),
+    peerPresentedSpki: tls.spkiPinSha256,
+    certFingerprintSha256: tls.fingerprintSha256,
+    androidPinnedSet: pinnedSet,
+    verdict: 'BẮT TAY TLS 1.3 THÀNH CÔNG: Mã băm SPKI SHA-256 của Server khớp tuyệt đối với mã ghim trong App Android!'
   });
 });
 

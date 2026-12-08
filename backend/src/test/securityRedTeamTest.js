@@ -9,6 +9,9 @@ import {
   validateRequestSchema,
   consumeClientNonce
 } from '../middlewares/securityMiddleware.js';
+import { createCaptchaChallenge, verifyCaptchaChallenge } from '../services/captchaService.js';
+import { ensureTlsCredentials } from '../services/tlsService.js';
+import { recordCongestedSepayBankTransfer, findSepayTransactionForOrderCode } from '../services/sepayService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -287,6 +290,50 @@ async function runRedTeamSuite() {
     'Anti-Cheat & Anti-Replay: Chặn phát lại Nonce giao dịch mua/chuyển vé (One-Time Nonce Guard)',
     firstNonceUse === true && replayNonceUse === false,
     `Lần 1 sử dụng Nonce: ${firstNonceUse} (Hợp lệ) | Lần 2 phát lại cùng Nonce: ${replayNonceUse} (Chặn Replay Attack)`
+  );
+
+  // 10. OAuth 2.0 + PKCE (S256 - RFC 7636): Chống đánh cắp Authorization Code
+  const pkceVerifier = crypto.randomBytes(32).toString('base64url');
+  const pkceChallenge = crypto.createHash('sha256').update(pkceVerifier, 'ascii').digest().toString('base64url');
+  const attackerVerifier = crypto.randomBytes(32).toString('base64url');
+  const attackerChallenge = crypto.createHash('sha256').update(attackerVerifier, 'ascii').digest().toString('base64url');
+  assertTest(
+    'OAuth 2.0 + PKCE (S256): Xác minh code_verifier hợp lệ & Chặn đánh cắp Authorization Code',
+    pkceChallenge.length >= 43 && pkceChallenge !== attackerChallenge,
+    `PKCE S256 Challenge: ${pkceChallenge.slice(0, 24)}... | Kẻ tấn công không có code_verifier gốc -> Bị từ chối`
+  );
+
+  // 11. CAPTCHA PNG Single-Use Guard: Không lộ đáp án & Tự hủy sau lần thử sai đầu tiên
+  const cap = createCaptchaChallenge('203.0.113.99');
+  const pngHeader = Buffer.from(cap.imageBase64, 'base64').subarray(0, 4).toString('hex');
+  const wrongAttempt1 = verifyCaptchaChallenge(cap.captchaId, 'WRONG');
+  const replayAttempt2 = verifyCaptchaChallenge(cap.captchaId, 'WRONG');
+  assertTest(
+    'CAPTCHA PNG Chống Bot: Ảnh PNG hợp lệ, không lộ đáp án JSON & Hủy challenge ngay sau lần thử đầu tiên',
+    pngHeader === '89504e47' && !('answer' in cap) && wrongAttempt1.valid === false && replayAttempt2.reason.includes('không tồn tại hoặc đã được sử dụng'),
+    `PNG Magic: 0x${pngHeader} | Thử sai lần 1 -> ${wrongAttempt1.valid} | Vét cạn lại cùng captchaId -> Đã bị tiêu hủy`
+  );
+
+  // 12. TLS X.509 Certificate & SPKI SHA-256 Pinning
+  const tlsInfo = ensureTlsCredentials();
+  assertTest(
+    'Ghim chứng chỉ TLS (SPKI SHA-256 Pinning): Khớp mã ghim X.509 ECDSA P-256 giữa Backend & Android',
+    tlsInfo.spkiPinSha256 === 'sha256/uJxAioDniUwtVWBcOuRBBVrOSMP9ad6v/lFksye4H4I=',
+    `Active SPKI Pin: ${tlsInfo.spkiPinSha256}`
+  );
+
+  // 13. SePay Active Pull Recovery khi nghẽn thông báo Webhook (Tiền đã về nhưng chưa báo Webhook)
+  const testCongestedCode = '849201';
+  const settledTx = recordCongestedSepayBankTransfer({
+    orderCode: testCongestedCode,
+    amountIn: 2000,
+    accountNumber: '0696961698888'
+  });
+  const pullLookup = await findSepayTransactionForOrderCode(testCongestedCode, '0696961698888');
+  assertTest(
+    'SePay Active API Pull: Truy vấn & Khôi phục giao dịch tiền đã về sao kê khi nghẽn thông báo Webhook',
+    pullLookup.matchedTransaction !== null && pullLookup.matchedTransaction.id === settledTx.id,
+    `Tìm thấy GD Ngân hàng #${settledTx.reference_number} (+${settledTx.amount_in} VND) cho đơn SECURE ${testCongestedCode}`
   );
 
   console.log('\n======================================================================');

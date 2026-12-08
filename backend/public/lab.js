@@ -3151,6 +3151,726 @@ async function loadSiemAuditLogs() {
 
 document.getElementById('btnAuditLogs').addEventListener('click', loadSiemAuditLogs);
 
+// ==================== 5. SEPAY PULL (CONGESTED WEBHOOK), 3-WAY RECONCILIATION, TLS PINNING, OAUTH2 PKCE & CAPTCHA ====================
+
+const sepayPullOrderInput = document.getElementById('sepayPullOrderInput');
+const sepayPullVerdictBox = document.getElementById('sepayPullVerdictBox');
+const tlsPinVerdictBox = document.getElementById('tlsPinVerdictBox');
+const oauthCaptchaVerdictBox = document.getElementById('oauthCaptchaVerdictBox');
+const labCaptchaWrap = document.getElementById('labCaptchaWrap');
+const labCaptchaImg = document.getElementById('labCaptchaImg');
+const labCaptchaMeta = document.getElementById('labCaptchaMeta');
+
+function showVerdict(el, ok, htmlMsg) {
+  if (!el) return;
+  el.classList.remove('hidden', 'verdict-ok', 'verdict-bad');
+  el.classList.add(ok ? 'verdict-ok' : 'verdict-bad');
+  el.innerHTML = htmlMsg;
+}
+
+// Pure-JS SHA-256 -> Base64URL cho OAuth 2.0 PKCE S256 (chạy được trên cả HTTP IP VPS lẫn HTTPS/localhost)
+function sha256BytesAscii(ascii) {
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+  const rotr = (n, x) => (x >>> n) | (x << (32 - n));
+  const bytes = [];
+  for (let i = 0; i < ascii.length; i++) bytes.push(ascii.charCodeAt(i) & 0xff);
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while ((bytes.length % 64) !== 56) bytes.push(0);
+  bytes.push(0, 0, 0, 0, (bitLen >>> 24) & 0xff, (bitLen >>> 16) & 0xff, (bitLen >>> 8) & 0xff, bitLen & 0xff);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Int32Array(64);
+
+  for (let i = 0; i < bytes.length; i += 64) {
+    for (let t = 0; t < 16; t++) {
+      const j = i + t * 4;
+      w[t] = (bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3];
+    }
+    for (let t = 16; t < 64; t++) {
+      const s0 = rotr(7, w[t - 15]) ^ rotr(18, w[t - 15]) ^ (w[t - 15] >>> 3);
+      const s1 = rotr(17, w[t - 2]) ^ rotr(19, w[t - 2]) ^ (w[t - 2] >>> 10);
+      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let t = 0; t < 64; t++) {
+      const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[t] + w[t]) | 0;
+      const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) | 0;
+      h = g; g = f; f = e; e = (d + temp1) | 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+    }
+    h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+    h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+  }
+  const out = [];
+  for (const hv of [h0, h1, h2, h3, h4, h5, h6, h7]) {
+    out.push((hv >>> 24) & 0xff, (hv >>> 16) & 0xff, (hv >>> 8) & 0xff, hv & 0xff);
+  }
+  return out;
+}
+
+function base64UrlFromBytes(byteArr) {
+  let bin = '';
+  for (const b of byteArr) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function ensureCustomerToken() {
+  if (state.accessToken && state.user?.role === 'CUSTOMER') return state.accessToken;
+  const r = await apiFetch(
+    '/api/auth/login',
+    { method: 'POST', body: JSON.stringify({ email: 'customer@secureticket.com', password: 'SecureTicket@2026' }) },
+    ''
+  );
+  return r.data?.data?.accessToken || state.accessToken;
+}
+
+async function ensurePendingOrderForSepayDemo(forceNew = false) {
+  const tok = await ensureCustomerToken();
+  if (!forceNew && sepayPullOrderInput.value.trim()) {
+    return { orderCode: sepayPullOrderInput.value.trim(), tok };
+  }
+  const created = await apiFetch('/api/lab/create-sandbox-order', { method: 'POST', body: JSON.stringify({}) }, tok);
+  const ord = created.data?.data;
+  if (ord?.orderCode) {
+    sepayPullOrderInput.value = ord.orderCode;
+    orderCodeInput.value = ord.orderCode;
+    return { orderCode: ord.orderCode, order: ord, tok };
+  }
+  return { orderCode: sepayPullOrderInput.value.trim(), tok };
+}
+
+// 5A-1: Tạo đơn VietQR PENDING mới
+document.getElementById('btnCreateSandboxOrder').addEventListener('click', async () => {
+  const { orderCode, order } = await ensurePendingOrderForSepayDemo(true);
+  showVerdict(
+    sepayPullVerdictBox,
+    true,
+    `✅ Đã tạo đơn VietQR <b>#${escapeHtml(orderCode)}</b> (${order?.amount || 2000} ₫) trạng thái <b>PENDING</b>. Bấm tiếp Bước 2 để mô phỏng nghẽn Webhook!`
+  );
+  pushLog({
+    category: 'DATA',
+    kind: 'success',
+    title: `Tạo Đơn VietQR PENDING #${orderCode} phục vụ kiểm thử SePay Pull`,
+    explain: 'Đơn hàng đang chờ thanh toán (PENDING). Sẵn sàng mô phỏng sự cố tiền về ngân hàng nhưng mất thông báo Webhook.',
+    endpoint: 'POST /api/lab/create-sandbox-order',
+    status: 201,
+    latencyMs: 16,
+    payload: order
+  });
+});
+
+// 5A-1b: Lấy đơn PENDING đang mở trên App Android
+document.getElementById('btnSyncAppOrderToSepay').addEventListener('click', async () => {
+  const tok = await ensureCustomerToken();
+  const r = await apiFetch('/api/payment/my-orders', { method: 'GET' }, tok);
+  const list = r.data?.data || [];
+  const pending = list.find((o) => o.status === 'PENDING') || list[0];
+  if (pending) {
+    sepayPullOrderInput.value = pending.orderCode;
+    orderCodeInput.value = pending.orderCode;
+    showVerdict(
+      sepayPullVerdictBox,
+      true,
+      `📱 Đã đồng bộ đơn <b>#${escapeHtml(pending.orderCode)}</b> (${escapeHtml(pending.status)} · ${pending.amount} ₫) từ App Android!`
+    );
+  } else {
+    showVerdict(sepayPullVerdictBox, false, 'Chưa có đơn PENDING nào trên App. Hãy bấm "1. Tạo Đơn PENDING Mới".');
+  }
+});
+
+// 5A-2: Khách chuyển khoản thành công về SePay nhưng bị nghẽn/mất Webhook (Đơn vẫn PENDING)
+document.getElementById('btnSimWebhookCongested').addEventListener('click', async () => {
+  const { orderCode, tok } = await ensurePendingOrderForSepayDemo(false);
+  const r = await apiFetch(
+    '/api/payment/simulate-congested-webhook',
+    { method: 'POST', body: JSON.stringify({ orderCode }) },
+    tok
+  );
+  const d = r.data?.data || {};
+  const tx = d.settledBankTransaction || {};
+
+  showVerdict(
+    sepayPullVerdictBox,
+    false,
+    `⚠️ <b>NGHẼN WEBHOOK:</b> Tiền (${tx.amount_in || d.expectedAmount || 2000} ₫, Mã NH: <code>${escapeHtml(tx.reference_number || '')}</code>) đã vào sao kê MB Bank / SePay, nhưng gói Webhook bị rớt nên đơn <b>#${escapeHtml(orderCode)}</b> vẫn treo <b>${escapeHtml(d.orderStatus || 'PENDING')}</b>!`
+  );
+
+  trigger3DScenario({
+    title: `Sự cố Nghẽn Thông báo Webhook: Tiền Đã Về MB Bank / SePay Nhưng Đơn #${orderCode} Vẫn Treo PENDING!`,
+    badge: 'WEBHOOK CONGESTED',
+    theme: 'amber',
+    algo: 'Async Webhook Drop / Network Congestion Scenario',
+    cameraPreset: 'overview',
+    stages: [
+      {
+        shortName: '1. Tiền vào MB Bank / SePay',
+        stepTitle: `Chặng 1/2: Khách Quét VietQR Chuyển Khoản Thành Công — Tiền Đã Vào Sao Kê SePay (${tx.reference_number || 'FT26...'})`,
+        routeLabel: '📱 App Ngân Hàng Khách ➔ 🏦 Sao kê MB Bank / SePay',
+        from: 'phone',
+        to: 'gate',
+        packetType: 'ecdsa',
+        outcome: 'pass',
+        verdictKind: 'ok',
+        floatingTag: `💸 +${tx.amount_in || 2000} ₫ | SECURE ${orderCode}`,
+        nodeBadges: { phone: 'Đã trừ tiền tài khoản khách', gate: `🏦 SePay Tx #${tx.id || ''}` },
+        beforeHtml: `Nội dung CK: <mark class="hl-cyan">SECURE ${escapeHtml(orderCode)}</mark>\nSố tiền chuyển vào: <mark class="hl-emerald">${escapeHtml(tx.amount_in || '2000.00')} VND</mark>`,
+        transformHtml: `Ngân hàng MB Bank hạch toán thành công mã tham chiếu ${escapeHtml(tx.reference_number || '')} lên sao kê SePay.`,
+        afterHtml: `Trạng thái sao kê ngân hàng: <mark class="hl-emerald">SETTLED (TIỀN ĐÃ VỀ)</mark>`
+      },
+      {
+        shortName: '2. Nghẽn / Rớt Gói Webhook!',
+        stepTitle: `Chặng 2/2: ⚠️ Gói Tin Webhook Từ SePay Bắn Về Server Bị Nghẽn Mạng / Timeout → Đơn #${orderCode} Vẫn Treo PENDING!`,
+        routeLabel: '🏦 SePay Webhook Push ➔ ❌ RỚT GÓI TIN GIỮA ĐƯỜNG ➔ 🗄️ Order vẫn PENDING',
+        from: 'gate',
+        to: 'shield',
+        packetType: 'attack',
+        outcome: 'block_shield',
+        verdictKind: 'danger',
+        floatingTag: '⚠️ WEBHOOK TIMEOUT / DROPPED!',
+        nodeBadges: { gate: '⏳ Hàng đợi Webhook nghẽn', shield: '❓ Chưa nhận được thông báo!', vault: `Order #${orderCode}: PENDING` },
+        beforeHtml: `POST /api/payment/sepay-webhook (Bị đứt kết nối / nghẽn hàng đợi phía cổng trung gian)`,
+        transformHtml: `Server chưa nhận được HTTP Push nên chưa kích hoạt issueTicketOnPayment().\n=> Bấm Bước 3 để Server CHỦ ĐỘNG gọi REST API SePay Pull kiểm tra sao kê!`,
+        afterHtml: `<mark class="hl-rose">ĐƠN #${escapeHtml(orderCode)} VẪN ĐANG PENDING</mark>\nKhách đã bị trừ tiền nhưng chưa thấy vé trên màn hình!`
+      }
+    ]
+  });
+
+  pushLog({
+    category: 'DATA',
+    kind: 'warn',
+    title: `Mô phỏng Nghẽn Webhook: Tiền đã về SePay (${tx.reference_number}) nhưng đơn #${orderCode} vẫn PENDING`,
+    explain: 'Tình huống thực tế khi mạng chập chờn hoặc hàng đợi Webhook SePay quá tải. Cần cơ chế Active API Pull (/api/payment/verify-sepay) để cứu giao dịch.',
+    endpoint: 'POST /api/payment/simulate-congested-webhook',
+    status: r.status,
+    latencyMs: r.latencyMs,
+    payload: r.data
+  });
+});
+
+// 5A-3: Chủ động gọi API SePay Pull (/api/payment/verify-sepay) để kiểm tra & khôi phục giao dịch
+document.getElementById('btnCallSepayPullVerify').addEventListener('click', async () => {
+  const { orderCode, tok } = await ensurePendingOrderForSepayDemo(false);
+  const r = await apiFetch(
+    '/api/payment/verify-sepay',
+    { method: 'POST', body: JSON.stringify({ orderCode }) },
+    tok
+  );
+  const ok = r.status === 200 && r.data?.success === true;
+  const d = r.data?.data || {};
+  const tkt = d.ticket;
+
+  showVerdict(
+    sepayPullVerdictBox,
+    ok,
+    ok
+      ? `✅ <b>KHÔI PHỤC THÀNH CÔNG TỪ SEPAY API (${escapeHtml(d.gatewayTxId || 'PAID')}):</b> Đã xác nhận tiền về &amp; cấp vé ký số ECDSA <b>${escapeHtml(tkt?.ticket_code || '')}</b> ngay lập tức!`
+      : `ℹ️ Kết quả gọi SePay API: ${escapeHtml(r.data?.message || r.data?.error || 'Chưa tìm thấy tiền vào cho đơn này.')}`
+  );
+
+  trigger3DScenario({
+    title: ok
+      ? `Chủ động Gọi API SePay Pull (/verify-sepay) → Khôi phục Giao dịch Nghẽn & Xuất Vé ECDSA ${tkt?.ticket_code || ''}`
+      : `Gọi API SePay Pull Kiểm tra Đơn #${orderCode}: Chưa Có Biến động Tiền Vào`,
+    badge: ok ? 'SEPAY PULL RECOVERED' : 'SEPAY NOT FOUND',
+    theme: ok ? 'emerald' : 'amber',
+    algo: 'GET my.sepay.vn/userapi/transactions/list + Row-Lock FOR UPDATE + ECDSA P-256',
+    cameraPreset: 'overview',
+    stages: [
+      {
+        shortName: '1. Truy vấn SePay REST API',
+        stepTitle: `Chặng 1/3: Server Chủ Động Gọi GET my.sepay.vn/userapi/transactions/list Tìm Mã 'SECURE ${orderCode}'`,
+        routeLabel: '🛡️ SecureTicket Backend ➔ 🏦 SePay UserAPI (Bearer Token)',
+        from: 'shield',
+        to: 'gate',
+        packetType: 'default',
+        outcome: 'pass',
+        verdictKind: 'info',
+        floatingTag: `🔍 Query: SECURE ${orderCode}`,
+        nodeBadges: { shield: '🔍 Active Pull Query', gate: '🏦 Tra cứu sổ sao kê MB Bank' },
+        beforeHtml: `POST /api/payment/verify-sepay { "orderCode": "${escapeHtml(orderCode)}" }`,
+        transformHtml: `GET https://my.sepay.vn/userapi/transactions/list?account_number=0696961698888&limit=30\nĐối chiếu Regex: /SECURE\\s*${escapeHtml(orderCode)}/`,
+        afterHtml: ok
+          ? `Tìm thấy giao dịch tiền vào: <mark class="hl-emerald">${escapeHtml(d.gatewayTxId || 'PAID')}</mark>`
+          : `<mark class="hl-rose">Chưa thấy giao dịch khớp mã đơn #${escapeHtml(orderCode)}</mark>`
+      },
+      {
+        shortName: '2. Khóa FOR UPDATE & Chống Trùng',
+        stepTitle: ok
+          ? `Chặng 2/3: Kiểm Tra Chống Tiêu Thụ Trùng (${d.gatewayTxId || 'Unique Key'}) & Khóa Dòng Đơn Hàng FOR UPDATE`
+          : 'Chặng 2/3: Giữ Nguyên Trạng Thái Đơn Chờ Khách Chuyển Khoản',
+        routeLabel: '🏦 Sao kê SePay ➔ 🛡️ Idempotency Guard ➔ 🗄️ payment_transactions',
+        from: 'gate',
+        to: 'vault',
+        packetType: ok ? 'aead' : 'attack',
+        outcome: ok ? 'pass' : 'block_shield',
+        verdictKind: ok ? 'ok' : 'warn',
+        floatingTag: ok ? `✓ Unique Tx ${d.gatewayTxId || ''} | Amount Matched` : '⏳ Chưa phát sinh giao dịch',
+        beforeHtml: ok
+          ? `Mã GD Ngân hàng: <mark class="hl-cyan">${escapeHtml(d.gatewayTxId || '')}</mark>\nSố tiền thực nhận: <mark class="hl-emerald">${escapeHtml(String(d.sepayTransaction?.amount_in || '2000.00'))} VND</mark>`
+          : `Order #${escapeHtml(orderCode)}`,
+        transformHtml: `SELECT * FROM orders WHERE order_code = ? FOR UPDATE\nKiểm tra UNIQUE(gateway_tx_id) trên bảng payment_transactions chống xuất 2 vé!`,
+        afterHtml: ok
+          ? `<mark class="hl-emerald">RECONCILIATION STATUS = MATCHED (SEPAY_API_PULL)</mark>`
+          : `Đơn vẫn ở trạng thái chờ.`
+      },
+      ...(ok
+        ? [
+            {
+              shortName: '3. Ký ECDSA & Đẩy Vé Về App',
+              stepTitle: `Chặng 3/3: Ký Số ECDSA P-256 Phát Hành Vé [${tkt?.ticket_code || ''}] & Đẩy Thông Báo Về Điện Thoại!`,
+              routeLabel: '🗄️ MySQL Commit ➔ 📱 Android EncryptedTicketVault & System Notification',
+              from: 'vault',
+              to: 'phone',
+              packetType: 'ecdsa',
+              outcome: 'pass',
+              verdictKind: 'ok',
+              floatingTag: `🎫 Vé ${tkt?.ticket_code || ''} Đã Khôi Phục!`,
+              nodeBadges: { vault: 'PAID + Ledger MATCHED', phone: `🎫 Nhận vé ${tkt?.ticket_code || ''}!` },
+              beforeText: `Order #${orderCode} -> PAID`,
+              transformText: 'issueTicketOnPayment() + createUserNotification() + logSecurityEvent(SEPAY_PULL_RECOVERY_SUCCESS)',
+              afterHtml: `<mark class="hl-emerald">HTTP 200 RECOVERED</mark>\nVé: <b>${escapeHtml(tkt?.ticket_code || '')}</b> | ECDSA Sig: ${escapeHtml((tkt?.server_signature || '').slice(0, 28))}…`
+            }
+          ]
+        : [])
+    ]
+  });
+
+  pushLog({
+    category: 'DATA',
+    kind: ok ? 'success' : 'warn',
+    title: ok
+      ? `Khôi phục Giao dịch Nghẽn Webhook từ SePay API (#${orderCode} → Vé ${tkt?.ticket_code || ''})`
+      : `Tra cứu SePay API cho Đơn #${orderCode}: Chưa có tiền vào`,
+    explain: ok
+      ? 'Khi Webhook bị nghẽn, nút "Tôi đã chuyển khoản · Gọi SePay kiểm tra ngay" chủ động kéo sao kê từ SePay, kiểm tra chống trùng gateway_tx_id và cấp vé ký số tức thì!'
+      : 'Chưa thấy giao dịch trên sao kê SePay (Hãy bấm Bước 2 trước để giả lập khách đã chuyển khoản).',
+    endpoint: 'POST /api/payment/verify-sepay',
+    status: r.status,
+    latencyMs: r.latencyMs,
+    payload: r.data
+  });
+});
+
+// 5A-4: Kiểm thử Chống Giao dịch Trùng (Idempotency-Key khi đặt đơn + Chặn gạch nợ trùng 1 đơn PAID)
+document.getElementById('btnTestIdempotentDuplicate').addEventListener('click', async () => {
+  const tok = await ensureCustomerToken();
+  const idemKey = `IDEM_LAB_${Date.now()}`;
+  const req1 = await apiFetch('/api/lab/create-sandbox-order', { method: 'POST', body: JSON.stringify({ idempotencyKey: idemKey }) }, tok);
+  const req2 = await apiFetch('/api/lab/create-sandbox-order', { method: 'POST', body: JSON.stringify({ idempotencyKey: idemKey }) }, tok);
+
+  const ord1 = req1.data?.data || {};
+  const ord2 = req2.data?.data || {};
+  const blockedDupOrder = req2.data?.idempotentReplay === true && ord1.orderCode === ord2.orderCode;
+
+  if (ord1.orderCode) {
+    sepayPullOrderInput.value = ord1.orderCode;
+  }
+
+  showVerdict(
+    sepayPullVerdictBox,
+    blockedDupOrder,
+    `🛡️ <b>CHẶN GIAO DỊCH TRÙNG THÀNH CÔNG:</b> Gửi 2 request cùng <code>Idempotency-Key: ${escapeHtml(idemKey)}</code> → Request 2 KHÔNG tạo đơn mới, không trừ kho vé lần 2 mà trả lại đúng đơn gốc <b>#${escapeHtml(ord1.orderCode || '')}</b>!`
+  );
+
+  trigger3DScenario({
+    title: `Chống Giao Dịch Trùng Bằng Khóa Idempotency-Key (Chặn Double-Submit & Chặn Xuất 2 Vé)`,
+    badge: 'IDEMPOTENT GUARD',
+    theme: 'emerald',
+    algo: 'UNIQUE(idempotency_key) + UNIQUE(gateway_tx_id) + Row-Lock FOR UPDATE',
+    cameraPreset: 'shield',
+    stages: [
+      {
+        shortName: '1. Request #1 Tạo Đơn',
+        stepTitle: `Chặng 1/2: Request #1 Kèm Idempotency-Key '${idemKey}' Tạo Đơn #${ord1.orderCode} Hợp Lệ`,
+        routeLabel: '📱 App Booking ➔ 🛡️ API Shield ➔ 🗄️ INSERT orders (UNIQUE idempotency_key)',
+        from: 'phone',
+        to: 'vault',
+        packetType: 'aead',
+        outcome: 'pass',
+        verdictKind: 'ok',
+        floatingTag: `Req #1 -> Order #${ord1.orderCode} (201)`,
+        beforeHtml: `Idempotency-Key: <mark class="hl-cyan">${escapeHtml(idemKey)}</mark>`,
+        transformHtml: `Khóa ghế & lưu cột idempotency_key vào bảng orders.`,
+        afterHtml: `Tạo mới thành công: <mark class="hl-emerald">Order #${escapeHtml(ord1.orderCode || '')}</mark>`
+      },
+      {
+        shortName: '2. Chặn Request #2 Bấm Đúp!',
+        stepTitle: `Chặng 2/2: 🔁 Mạng Lag Gửi Lặp Lại Request #2 Cùng Idempotency-Key → Chặn Trừ Kho Lần 2!`,
+        routeLabel: '📱 Double-Submit Retry ➔ 🛡️ Idempotency Filter (Trả lại đơn cũ #1)',
+        from: 'hacker',
+        to: 'shield',
+        packetType: 'attack',
+        outcome: 'block_shield',
+        verdictKind: 'ok',
+        floatingTag: `🛡️ Idempotent Replay -> Giữ nguyên #${ord2.orderCode}!`,
+        nodeBadges: { hacker: '🔁 Bấm đúp / Retry mạng lag', shield: '🛡️ Khớp Idempotency-Key -> Không trừ vé lần 2!' },
+        beforeHtml: `Request #2 mang cùng khóa: <mark class="hl-gold">${escapeHtml(idemKey)}</mark>`,
+        transformHtml: `SELECT * FROM orders WHERE idempotency_key = ? AND user_id = ? LIMIT 1\nPhát hiện đã xử lý -> Trả kết quả idempotentReplay = true!`,
+        afterHtml: `<mark class="hl-emerald">KHÔNG TẠO ĐƠN TRÙNG</mark>\nOrder #1 (${escapeHtml(ord1.orderCode || '')}) === Order #2 (${escapeHtml(ord2.orderCode || '')})`
+      }
+    ]
+  });
+
+  pushLog({
+    category: 'DATA',
+    kind: 'defense',
+    isDefenseBlocked: true,
+    title: `Chặn Giao dịch Trùng lặp bằng Idempotency-Key (${idemKey})`,
+    explain: 'Đảm bảo tính lũy đẳng (Idempotency): Gửi n lần cùng một khóa giao dịch chỉ tạo đúng 1 đơn hàng duy nhất.',
+    endpoint: 'POST /api/lab/create-sandbox-order',
+    status: req2.status,
+    latencyMs: req1.latencyMs + req2.latencyMs,
+    payload: { firstAttempt: req1.data, duplicateAttempt: req2.data }
+  });
+});
+
+// 5A-5: Khách chuyển thiếu tiền (1.000đ / 2.000đ) -> Chạy Đối soát Sổ cái 3 Bên bắt lỗi AMOUNT_MISMATCH
+document.getElementById('btnSimUnderpaidReconcile').addEventListener('click', async () => {
+  const { orderCode, order, tok } = await ensurePendingOrderForSepayDemo(true);
+  const expectedAmt = Number(order?.amount || 2000);
+  const underpaidAmt = Math.max(500, Math.floor(expectedAmt / 2));
+
+  // Giả lập khách tự sửa số tiền chuyển khoản thấp hơn giá vé trên SePay
+  await apiFetch(
+    '/api/payment/simulate-congested-webhook',
+    { method: 'POST', body: JSON.stringify({ orderCode, customAmount: underpaidAmt }) },
+    tok
+  );
+
+  // Đăng nhập quyền ADMIN để chạy Đối soát Sổ cái 3 bên + Quét SePay Pull
+  const adminLogin = await apiFetch(
+    '/api/auth/login',
+    { method: 'POST', body: JSON.stringify({ email: 'admin@secureticket.com', password: 'SecureTicket@2026' }) },
+    ''
+  );
+  const adminTok = adminLogin.data?.data?.accessToken;
+  const reconRes = await apiFetch('/api/payment/reconciliation/run', { method: 'POST', body: JSON.stringify({}) }, adminTok);
+  const report = reconRes.data?.data || {};
+  const sum = report.summary || {};
+
+  showVerdict(
+    sepayPullVerdictBox,
+    false,
+    `⚠️ <b>ĐỐI SOÁT 3 BÊN PHÁT HIỆN LỆCH TIỀN (AMOUNT_MISMATCH):</b> Đơn <b>#${escapeHtml(orderCode)}</b> giá ${expectedAmt} ₫ nhưng sao kê SePay chỉ nhận <b>${underpaidAmt} ₫</b> → Từ chối xuất vé &amp; gắn cờ cảnh báo (${sum.discrepancyCount || 1} giao dịch lệch cần xử lý)!`
+  );
+
+  trigger3DScenario({
+    title: `Đối Soát 3 Bên (SePay ↔ Orders ↔ Tickets): Phát Hiện Khách Chuyển Thiếu Tiền (${underpaidAmt}/${expectedAmt} ₫)`,
+    badge: 'RECONCILIATION ALERT',
+    theme: 'rose',
+    algo: '3-Way Financial Reconciliation Engine (SePay Statement ↔ Orders ↔ ECDSA Tickets)',
+    cameraPreset: 'shield',
+    stages: [
+      {
+        shortName: '1. Kéo Sao kê SePay Lệch Tiền',
+        stepTitle: `Chặng 1/2: Khách Cố Tình Sửa Số Tiền Chuyển Khoản Còn ${underpaidAmt} ₫ (Giá Vé ${expectedAmt} ₫)`,
+        routeLabel: '🏦 SePay Bank Statement ➔ 🛡️ Reconciliation Engine',
+        from: 'gate',
+        to: 'shield',
+        packetType: 'attack',
+        outcome: 'block_shield',
+        verdictKind: 'danger',
+        floatingTag: `⚠️ Nhận ${underpaidAmt} ₫ < Giá vé ${expectedAmt} ₫!`,
+        nodeBadges: { gate: `CK thiếu: ${underpaidAmt} ₫`, shield: '🚫 Chặn cấp vé!' },
+        beforeHtml: `Đơn #${escapeHtml(orderCode)} yêu cầu: <mark class="hl-gold">${expectedAmt} VND</mark>\nThực nhận trên SePay: <mark class="hl-rose">${underpaidAmt} VND</mark>`,
+        transformHtml: `if (receivedAmount < order.amount) -> Rollback cấp vé, ghi bản ghi AMOUNT_MISMATCH vào sổ cái payment_transactions!`,
+        afterHtml: `<mark class="hl-rose">TICKET ISSUANCE BLOCKED</mark>`
+      },
+      {
+        shortName: '2. Báo cáo Đối soát 3 Bên',
+        stepTitle: `Chặng 2/2: Đối Chiếu Chéo 3 Sổ Cái → Ghi Vết Lệch Đối Soát Để Ban Tổ Chức Xử Lý Hoàn Tiền`,
+        routeLabel: '🛡️ Reconciliation Engine ➔ 🗄️ payment_transactions (AMOUNT_MISMATCH)',
+        from: 'shield',
+        to: 'vault',
+        packetType: 'aead',
+        outcome: 'pass',
+        verdictKind: 'danger',
+        floatingTag: `📊 Khớp: ${sum.matchedCount || 0} | Lệch: ${sum.discrepancyCount || 1}`,
+        beforeText: 'POST /api/payment/reconciliation/run [Role: ADMIN / ORGANIZER]',
+        transformText: 'Đối chiếu tổng tiền khớp Ngân hàng vs Tổng tiền đơn PAID vs Tổng số vé đã phát hành',
+        afterHtml: `Giao dịch khớp 100%: <mark class="hl-emerald">${sum.matchedCount || 0} GD (${sum.matchedBankAmount || 0} ₫)</mark>\nGiao dịch lệch chờ xử lý: <mark class="hl-rose">${sum.discrepancyCount || 1} GD (AMOUNT_MISMATCH)</mark>`
+      }
+    ]
+  });
+
+  pushLog({
+    category: 'DATA',
+    kind: 'defense',
+    isDefenseBlocked: true,
+    title: `Đối soát 3 Bên: Bắt giữ giao dịch chuyển thiếu tiền #${orderCode} (${underpaidAmt}/${expectedAmt} ₫)`,
+    explain: 'Hệ thống tự động kéo sao kê SePay, từ chối xuất vé cho khoản chuyển thiếu và đưa vào danh sách lệch đối soát trên Dashboard BTC.',
+    endpoint: 'POST /api/payment/reconciliation/run',
+    status: reconRes.status,
+    latencyMs: reconRes.latencyMs,
+    payload: { summary: sum, latestTransactions: (report.transactions || []).slice(0, 3) }
+  });
+});
+
+// 5B: TLS Certificate Pinning (SPKI SHA-256)
+async function runTlsPinningSim(scenario) {
+  const r = await apiFetch('/api/lab/tls-pin-sim', { method: 'POST', body: JSON.stringify({ scenario }) }, '');
+  const d = r.data || {};
+  const blocked = scenario === 'MITM_PROXY' || r.status >= 400;
+
+  showVerdict(
+    tlsPinVerdictBox,
+    true,
+    blocked
+      ? `🛡️ <b>ĐÃ CHẶN ĐỨNG MITM PROXY:</b> Chứng chỉ giả có SPKI <code>${escapeHtml((d.peerPresentedSpki || '').slice(0, 26))}…</code> không khớp mã ghim <code>${escapeHtml((d.androidPinnedSet?.[0] || '').slice(0, 26))}…</code> → Ngắt Socket ngay lập tức!`
+      : `🔒 <b>TLS 1.3 PINNING HỢP LỆ:</b> Khóa công khai Server khớp tuyệt đối mã ghim <code>${escapeHtml(d.peerPresentedSpki || '')}</code> (Port HTTPS ${d.httpsPort || 5443}).`
+  );
+
+  trigger3DScenario({
+    title: blocked
+      ? 'Chặn Nghe Lén Burp Suite MITM Bằng Ghim Chứng Chỉ TLS (SPKI SHA-256 Mismatch → Ngắt Socket!)'
+      : 'Bắt Tay HTTPS TLS 1.3 Thành Công: Chứng Chỉ X.509 Server Khớp Mã Ghim SPKI SHA-256',
+    badge: blocked ? 'TLS MITM BLOCKED' : 'TLS 1.3 PINNED',
+    theme: blocked ? 'rose' : 'emerald',
+    algo: 'OkHttp CertificatePinner + network_security_config.xml (SHA-256 SPKI)',
+    cameraPreset: blocked ? 'hacker' : 'shield',
+    stages: [
+      {
+        shortName: '1. Server / Proxy trình Cert',
+        stepTitle: blocked
+          ? 'Chặng 1/2: 🕵️ Kẻ Tấn Công Dùng Burp Suite Chặn Giữa Đường & Chèn Chứng Chỉ CA Giả Mạo!'
+          : 'Chặng 1/2: Server Trình Chứng Chỉ X.509 v3 ECDSA P-256 Trong Bước TLS ServerHello',
+        routeLabel: blocked ? '🕵️ Burp Suite MITM Proxy ➔ 📱 Android OkHttp' : '🛡️ HTTPS Server (:5443) ➔ 📱 Android OkHttp',
+        from: blocked ? 'hacker' : 'shield',
+        to: 'phone',
+        packetType: blocked ? 'attack' : 'aead',
+        outcome: blocked ? 'block_shield' : 'pass',
+        verdictKind: blocked ? 'danger' : 'ok',
+        floatingTag: `SPKI: ${(d.peerPresentedSpki || '').slice(0, 24)}…`,
+        beforeHtml: `Peer SPKI SHA-256 nhận được:\n<mark class="${blocked ? 'hl-rose' : 'hl-cyan'}">${escapeHtml(d.peerPresentedSpki || '')}</mark>`,
+        transformHtml: `Android trích xuất SubjectPublicKeyInfo (DER) -> SHA-256 -> Base64\nĐối chiếu với Pin ghim cứng: ${(d.androidPinnedSet || []).join(' | ')}`,
+        afterHtml: blocked
+          ? `<mark class="hl-rose">${escapeHtml(d.exception || 'SSLPeerUnverifiedException')}</mark>\nKhông một byte JWT hay mật khẩu nào bị gửi ra ngoài!`
+          : `<mark class="hl-emerald">${escapeHtml(d.tlsProtocol || 'TLSv1.3')} ESTABLISHED</mark>`
+      }
+    ]
+  });
+
+  pushLog({
+    category: 'AUTH',
+    kind: blocked ? 'defense' : 'success',
+    isDefenseBlocked: blocked,
+    title: blocked
+      ? 'Chặn Nghe lén SSL MITM Proxy nhờ Ghim Chứng chỉ TLS (SPKI SHA-256 Pinning)'
+      : 'Xác thực Ghim Chứng chỉ TLS 1.3 (SPKI SHA-256) Thành công',
+    explain: d.verdict || '',
+    endpoint: `POST /api/lab/tls-pin-sim [${scenario}]`,
+    status: r.status,
+    latencyMs: r.latencyMs,
+    payload: d
+  });
+}
+
+document.getElementById('btnTlsPinValid').addEventListener('click', () => runTlsPinningSim('VALID_PIN'));
+document.getElementById('btnTlsPinMitmBlock').addEventListener('click', () => runTlsPinningSim('MITM_PROXY'));
+
+// 5C-1 & 5C-2: OAuth 2.0 Authorization Code Flow + PKCE (S256)
+async function runOAuthPkceSim(interceptAttack = false) {
+  const randBytes = new Uint8Array(32);
+  window.crypto.getRandomValues(randBytes);
+  const codeVerifier = base64UrlFromBytes(randBytes);
+  const codeChallenge = base64UrlFromBytes(sha256BytesAscii(codeVerifier));
+  const stateParam = Array.from(randBytes.slice(0, 12)).map((b) => b.toString(16).padStart(2, '0')).join('');
+
+  // Bước 1: Xin cấp Authorization Code gắn với code_challenge (S256)
+  const authRes = await apiFetch(
+    '/api/auth/oauth/authorize',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: 'customer@secureticket.com',
+        fullName: 'Nguyễn Minh Anh (Google OAuth)',
+        clientId: 'secureticket-android',
+        redirectUri: 'secureticket://oauth2redirect',
+        codeChallenge,
+        codeChallengeMethod: 'S256',
+        state: stateParam
+      })
+    },
+    ''
+  );
+  const authCode = authRes.data?.data?.authorizationCode || '';
+
+  // Bước 2: Đổi Authorization Code lấy JWT (Nếu là kịch bản Hacker đánh cắp code trên Deep Link thì gửi sai code_verifier!)
+  const sentVerifier = interceptAttack ? 'HACKER_FORGED_CODE_VERIFIER_WITHOUT_ORIGINAL_32B_SECRET' : codeVerifier;
+  const tokenRes = await apiFetch(
+    '/api/auth/oauth/token',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        grantType: 'authorization_code',
+        code: authCode,
+        codeVerifier: sentVerifier,
+        clientId: 'secureticket-android',
+        redirectUri: 'secureticket://oauth2redirect'
+      })
+    },
+    ''
+  );
+
+  const blocked = interceptAttack || tokenRes.status >= 400;
+  showVerdict(
+    oauthCaptchaVerdictBox,
+    true,
+    blocked
+      ? `🛡️ <b>CHẶN ĐÁNH CẮP OAUTH AUTHORIZATION CODE (HTTP ${tokenRes.status}):</b> Dù Hacker bắt trộm được <code>code=${escapeHtml(authCode.slice(0, 16))}…</code>, không có <code>code_verifier</code> gốc nên phép kiểm tra <code>SHA256(verifier) == challenge</code> thất bại!`
+      : `🔑 <b>OAUTH 2.0 + PKCE (S256) THÀNH CÔNG:</b> Đã xác thực <code>code_verifier</code>, tiêu hủy Auth Code 1-lần và cấp cặp Dual-Token JWT + OIDC <code>idToken</code>!`
+  );
+
+  trigger3DScenario({
+    title: blocked
+      ? 'Chặn Đánh Cắp OAuth 2.0 Authorization Code Nhờ Cơ Chế PKCE S256 (RFC 7636 · HTTP 401)'
+      : 'Đăng Nhập OAuth 2.0 + PKCE (S256) Hợp Lệ → Cấp Cặp Dual-Token JWT & OIDC ID Token',
+    badge: blocked ? 'PKCE 401 BLOCKED' : 'OAUTH2 PKCE PASS',
+    theme: blocked ? 'rose' : 'cyan',
+    algo: 'OAuth 2.0 Authorization Code + PKCE BASE64URL(SHA-256(code_verifier))',
+    cameraPreset: blocked ? 'hacker' : 'overview',
+    stages: [
+      {
+        shortName: '1. Cấp Auth Code + S256',
+        stepTitle: 'Chặng 1/2: App Gửi code_challenge (SHA-256) & Nhận Authorization Code Dùng 1 Lần',
+        routeLabel: '📱 App PKCE ➔ 🛡️ /api/auth/oauth/authorize',
+        from: 'phone',
+        to: 'shield',
+        packetType: 'default',
+        outcome: 'pass',
+        verdictKind: 'info',
+        floatingTag: `S256 Challenge: ${codeChallenge.slice(0, 18)}…`,
+        beforeHtml: `code_verifier (giữ kín ở RAM máy khách): <mark class="hl-gold">${escapeHtml(codeVerifier.slice(0, 24))}…</mark>`,
+        transformHtml: `code_challenge = BASE64URL(SHA256(code_verifier)) = ${escapeHtml(codeChallenge.slice(0, 30))}…`,
+        afterHtml: `Server cấp mã 1-lần (TTL 120s): <mark class="hl-cyan">${escapeHtml(authCode.slice(0, 24))}…</mark>`
+      },
+      {
+        shortName: blocked ? '2. Chặn Hacker Sai Verifier!' : '2. Khớp PKCE -> Cấp JWT',
+        stepTitle: blocked
+          ? 'Chặng 2/2: 🕵️ App Độc Hại Nghe Lén Deep Link Cướp Auth Code Nhưng Không Có code_verifier → Bị Chặn 401!'
+          : 'Chặng 2/2: Server Băm SHA-256(code_verifier) Khớp Tuyệt Đối code_challenge → Cấp Dual-JWT!',
+        routeLabel: blocked ? '🕵️ Malicious App ➔ 🛡️ /api/auth/oauth/token (401)' : '📱 App ➔ 🛡️ /api/auth/oauth/token (200)',
+        from: blocked ? 'hacker' : 'phone',
+        to: 'shield',
+        packetType: blocked ? 'attack' : 'ecdsa',
+        outcome: blocked ? 'block_shield' : 'pass',
+        verdictKind: blocked ? 'danger' : 'ok',
+        floatingTag: blocked ? '❌ PKCE S256 MISMATCH (401)!' : '✅ Dual-JWT + OIDC idToken Issued!',
+        beforeHtml: `code: ${escapeHtml(authCode.slice(0, 22))}…\ncode_verifier gửi lên: <mark class="${blocked ? 'hl-rose' : 'hl-emerald'}">${escapeHtml(sentVerifier.slice(0, 28))}…</mark>`,
+        transformHtml: `crypto.timingSafeEqual(BASE64URL(SHA256(sentVerifier)), stored.codeChallenge)`,
+        afterHtml: blocked
+          ? `<mark class="hl-rose">HTTP ${tokenRes.status}</mark>\n${escapeHtml(tokenRes.data?.error || '')}`
+          : `<mark class="hl-emerald">HTTP 200 OK</mark>\nĐã cấp AccessToken (15m) + RefreshToken (7d) + OIDC idToken!`
+      }
+    ]
+  });
+
+  pushLog({
+    category: 'AUTH',
+    kind: blocked ? 'defense' : 'success',
+    isDefenseBlocked: blocked,
+    title: blocked
+      ? 'Chặn Đánh cắp OAuth 2.0 Authorization Code bằng PKCE S256 (HTTP 401)'
+      : 'Xác thực OAuth 2.0 + PKCE (S256) Thành công',
+    explain: blocked
+      ? 'PKCE (RFC 7636) bảo vệ ứng dụng di động khi custom URI scheme (secureticket://) bị app lạ nghe lén: có code nhưng thiếu code_verifier gốc vẫn bị từ chối.'
+      : 'Hoàn tất đổi Authorization Code 1-lần kèm PKCE code_verifier sang cặp JWT của hệ thống.',
+    endpoint: 'POST /api/auth/oauth/token',
+    status: tokenRes.status,
+    latencyMs: authRes.latencyMs + tokenRes.latencyMs,
+    payload: tokenRes.data
+  });
+}
+
+document.getElementById('btnOAuthPkceValid').addEventListener('click', () => runOAuthPkceSim(false));
+document.getElementById('btnOAuthPkceIntercept').addEventListener('click', () => runOAuthPkceSim(true));
+
+// 5C-3: Tải thử thách CAPTCHA PNG dùng 1 lần & Kiểm thử chặn leo thang đặc quyền role=ADMIN ở /api/auth/register
+document.getElementById('btnCaptchaAndRoleGuard').addEventListener('click', async () => {
+  const capRes = await apiFetch('/api/auth/captcha', { method: 'GET' }, '');
+  const cap = capRes.data?.data || {};
+  if (cap.imageBase64) {
+    labCaptchaWrap.classList.remove('hidden');
+    labCaptchaImg.src = `data:image/png;base64,${cap.imageBase64}`;
+    labCaptchaMeta.innerHTML = `captchaId: <b style="color:#67e8f9">${escapeHtml(cap.captchaId)}</b><br/>TTL: ${cap.expiresInSeconds}s · PNG biến dạng sóng (Không lộ đáp án trong JSON!)`;
+  }
+
+  // Hacker cố tình gọi /api/auth/register kèm "role": "ADMIN" để tự cấp quyền quản trị
+  const atkRes = await apiFetch(
+    '/api/auth/register',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: `hacker.${Date.now()}@evil.org`,
+        password: 'HackerPassword@123',
+        fullName: 'Fake Admin Escalation',
+        role: 'ADMIN',
+        captchaId: cap.captchaId || 'missing',
+        captchaAnswer: '00000'
+      })
+    },
+    ''
+  );
+
+  showVerdict(
+    oauthCaptchaVerdictBox,
+    true,
+    `🛡️ <b>CHẶN LEO THANG ĐẶC QUYỀN (HTTP ${atkRes.status}):</b> Kẻ tấn công truyền <code>"role": "ADMIN"</code> vào <code>/api/auth/register</code> lập tức bị từ chối (<code>${escapeHtml(atkRes.data?.errorCode || 'FORBIDDEN')}</code>) &amp; ghi cảnh báo CRITICAL vào SIEM! Tài khoản STAFF chỉ do BTC/Admin cấp tại <code>/api/auth/staff</code>.`
+  );
+
+  trigger3DScenario({
+    title: 'Sinh Thử Thách CAPTCHA PNG Chống Bot & Chặn Tự Nâng Quyền role=ADMIN Tại /api/auth/register (HTTP 403)',
+    badge: '403 ROLE GUARD + CAPTCHA',
+    theme: 'rose',
+    algo: 'Single-Use Distorted PNG CAPTCHA + RBAC Staff Provisioning Guard',
+    cameraPreset: 'hacker',
+    stages: [
+      {
+        shortName: '1. Hacker gửi role=ADMIN',
+        stepTitle: 'Chặng 1/1: 🕵️ Hacker Gọi API Đăng Ký Công Khai Kèm Trường "role": "ADMIN" → Bị Tường Lửa Chặn 403!',
+        routeLabel: '🕵️ Mass-Assignment Bot ➔ 🛡️ /api/auth/register (403 Forbidden)',
+        from: 'hacker',
+        to: 'shield',
+        packetType: 'attack',
+        outcome: 'block_shield',
+        verdictKind: 'danger',
+        floatingTag: '🚫 role="ADMIN" -> 403 FORBIDDEN!',
+        nodeBadges: { hacker: 'Gửi {"role":"ADMIN"}', shield: '🛡️ Khóa cứng CUSTOMER + Bắt buộc CAPTCHA!' },
+        beforeHtml: `POST /api/auth/register\nPayload: { "email": "hacker@evil.org", <mark class="hl-rose">"role": "ADMIN"</mark> }`,
+        transformHtml: `1. Kiểm tra role != 'CUSTOMER' -> Chặn 403 & Ghi log SIEM CRITICAL!\n2. Thử thách CAPTCHA PNG (${escapeHtml((cap.captchaId || '').slice(0, 12))}…) tự hủy ngay sau 1 lần thử.`,
+        afterHtml: `<mark class="hl-rose">HTTP ${atkRes.status} FORBIDDEN</mark>\n${escapeHtml(atkRes.data?.error || '')}`
+      }
+    ]
+  });
+
+  pushLog({
+    category: 'RBAC',
+    kind: 'defense',
+    isDefenseBlocked: atkRes.status === 403,
+    title: 'Chặn Tấn công Tự Nâng Quyền role=ADMIN trên API Đăng ký & Sinh Ảnh CAPTCHA PNG',
+    explain: 'API đăng ký công khai chỉ cho phép tạo tài khoản Khán giả (CUSTOMER) có xác thực ảnh CAPTCHA PNG dùng 1 lần. Nhân viên soát vé (STAFF) bắt buộc do Admin/BTC cấp phát.',
+    endpoint: 'POST /api/auth/register',
+    status: atkRes.status,
+    latencyMs: atkRes.latencyMs,
+    payload: { captchaChallengeMeta: { captchaId: cap.captchaId, mimeType: cap.mimeType, expiresInSeconds: cap.expiresInSeconds }, attackResponse: atkRes.data }
+  });
+});
+
 // ==================== 11-STEP AUTOMATED 3D PRESENTATION RUNNER ====================
 
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));

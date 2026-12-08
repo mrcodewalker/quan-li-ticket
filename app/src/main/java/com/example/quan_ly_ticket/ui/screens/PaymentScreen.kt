@@ -38,6 +38,7 @@ import com.example.quan_ly_ticket.data.local.EncryptedTicketVault
 import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.CreateOrderData
 import com.example.quan_ly_ticket.data.model.Ticket
+import com.example.quan_ly_ticket.data.model.VerifySepayRequest
 import com.example.quan_ly_ticket.security.CryptoHelper
 import com.example.quan_ly_ticket.ui.components.FrostedIconButton
 import com.example.quan_ly_ticket.ui.components.GlassCard
@@ -512,29 +513,48 @@ fun PaymentScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Primary Action: Poll order status immediately
+            // Primary Action: Actively query SePay Transactions API (handles dropped/congested webhooks)
             Button(
                 onClick = {
                     isPollingManual = true
                     scope.launch {
                         try {
                             val api = ApiClient.getService(context)
-                            val statusRes = api.getOrderStatus(order.orderId)
-                            if (statusRes.isSuccessful && statusRes.body()?.success == true) {
-                                val data = statusRes.body()!!.data!!
-                                if (data.status == "PAID" && data.ticket != null) {
-                                    val enriched = enrichTicket(data.ticket)
+                            val sepayRes = api.verifySepayTransaction(
+                                VerifySepayRequest(orderId = order.orderId, orderCode = order.orderCode)
+                            )
+                            val sepayBody = sepayRes.body()
+                            val recoveredTicket = sepayBody?.data?.ticket
+
+                            if (sepayRes.isSuccessful && sepayBody?.success == true && recoveredTicket != null) {
+                                paymentStatusText = "Đã xác thực trực tiếp từ sao kê SePay — Đang cấp vé..."
+                                val enriched = enrichTicket(recoveredTicket)
+                                persistTicketToVault(enriched)
+                                Toast.makeText(
+                                    context,
+                                    sepayBody.message ?: "Đã xác nhận tiền về trên SePay!",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                successTicket = enriched
+                            } else {
+                                // Kiểm tra dự phòng trạng thái đơn trong DB hoặc thông báo kết quả tra cứu SePay
+                                val statusRes = api.getOrderStatus(order.orderId)
+                                val statusData = statusRes.body()?.data
+                                if (statusRes.isSuccessful && statusData?.status == "PAID" && statusData.ticket != null) {
+                                    val enriched = enrichTicket(statusData.ticket)
                                     persistTicketToVault(enriched)
                                     successTicket = enriched
                                 } else {
-                                    Toast.makeText(context, "Trạng thái hiện tại: ${data.status}. Hệ thống vẫn đang lắng nghe Webhook.", Toast.LENGTH_SHORT).show()
+                                    val msg = sepayBody?.message
+                                        ?: sepayBody?.error
+                                        ?: "Chưa ghi nhận tiền vào cho đơn #${order.orderCode} trên SePay."
+                                    paymentStatusText = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 }
-                            } else {
-                                Toast.makeText(context, statusRes.body()?.error ?: "Không thể kiểm tra đơn hàng", Toast.LENGTH_SHORT).show()
                             }
                         } catch (e: Exception) {
                             if (e is kotlinx.coroutines.CancellationException) throw e
-                            Toast.makeText(context, "Lỗi: ${e.message}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Lỗi đối chiếu SePay: ${e.message}", Toast.LENGTH_SHORT).show()
                         } finally {
                             isPollingManual = false
                         }
@@ -548,7 +568,9 @@ fun PaymentScreen(
                 if (isPollingManual) {
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
-                    Text("Kiểm tra trạng thái giao dịch ngay", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Tôi đã chuyển khoản · Gọi SePay kiểm tra ngay", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
                 }
             }
 

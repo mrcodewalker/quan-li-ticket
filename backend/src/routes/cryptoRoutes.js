@@ -1,5 +1,6 @@
 import express from 'express';
 import { getServerPublicKey } from '../services/cryptoService.js';
+import { ensureTlsCredentials } from '../services/tlsService.js';
 
 const router = express.Router();
 
@@ -29,6 +30,30 @@ router.get('/server-public-key', (req, res) => {
       publicKeyBase64: rawBase64
     }
   });
+});
+
+/**
+ * Trả về thông tin Chứng chỉ TLS X.509 & Mã ghim SPKI SHA-256 của Server
+ * GET /api/crypto/tls-pin-info
+ */
+router.get('/tls-pin-info', (req, res) => {
+  try {
+    const tls = ensureTlsCredentials();
+    res.json({
+      success: true,
+      data: {
+        spkiPinSha256: tls.spkiPinSha256,
+        backupPinSha256: 'sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=',
+        fingerprintSha256: tls.fingerprintSha256,
+        httpsPort: Number(process.env.HTTPS_PORT || 5443),
+        tlsProtocol: req.secure ? (req.socket?.getProtocol?.() || 'TLSv1.3') : 'TLSv1.2/TLSv1.3 Ready',
+        isEncryptedTransport: Boolean(req.secure),
+        certificatePem: tls.cert
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Failed to load TLS certificate info.' });
+  }
 });
 
 export default router;
