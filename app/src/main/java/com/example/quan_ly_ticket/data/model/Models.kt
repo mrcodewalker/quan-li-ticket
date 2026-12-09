@@ -432,8 +432,23 @@ data class OrganizerTicketItem(
     @SerializedName("owner_email") val ownerEmail: String? = null
 )
 
+data class DailyRevenueItem(
+    @SerializedName("day") val day: String = "",
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0
+)
+
+data class EventRevenueItem(
+    @SerializedName("eventId") val eventId: String = "",
+    @SerializedName("title") val title: String = "",
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0
+)
+
 data class OrganizerDashboardData(
     @SerializedName("summary") val summary: OrganizerSummary = OrganizerSummary(),
+    @SerializedName("eventRevenue") val eventRevenue: List<EventRevenueItem> = emptyList(),
+    @SerializedName("dailyRevenue") val dailyRevenue: List<DailyRevenueItem> = emptyList(),
     @SerializedName("events") val events: List<OrganizerEventItem> = emptyList(),
     @SerializedName("recentTickets") val recentTickets: List<OrganizerTicketItem> = emptyList()
 )

@@ -56,7 +56,7 @@ import java.text.DecimalFormat
 /**
  * Cổng Quản Trị Phân Tầng cho Ban Tổ Chức (ORGANIZER) & Quản Trị Hệ Thống (ADMIN):
  * - Tự động nhận diện role hiện tại để hiển thị giao diện phân quyền riêng biệt:
- *   + ORGANIZER (Royal Blue): Quản lý sự kiện, theo dõi doanh thu, thu hồi vé gian lận, xem SIEM.
+ *   + ORGANIZER (Royal Blue): Quản lý sự kiện, theo dõi doanh thu, kiểm soát và thu hồi vé.
  *   + ADMIN (Royal Purple Root Console): Toàn quyền hệ thống + Bảng Zero-Trust Security Posture,
  *     Ma trận phân quyền RBAC và cổng kiểm tra cả QR lẫn NFC HCE.
  */
@@ -85,7 +85,7 @@ fun OrganizerDashboardScreen(
     val roleAccent = if (isAdmin) PurpleAccent else PrimaryBlue
     val roleDark = if (isAdmin) PurpleDark else PrimaryNavy
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0=Sự kiện, 1=Đối soát & Vé, 2=Nhân sự, 3=SIEM
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Sự kiện, 1=Vé, 2=Nhân sự, 3=SIEM (Admin)
     var isLoading by remember { mutableStateOf(true) }
     var dashboard by remember { mutableStateOf(OrganizerDashboardData()) }
     var auditLogs by remember { mutableStateOf<List<SecurityAuditLogItem>>(emptyList()) }
@@ -93,7 +93,7 @@ fun OrganizerDashboardScreen(
     var accountsData by remember { mutableStateOf(AccountsListData()) }
 
     // Filters for Tab 1 (Reconciliation & Tickets), Tab 2 (Accounts) & Tab 3 (SIEM)
-    var tab1SubMode by remember { mutableStateOf("RECON") } // RECON | TICKETS
+    var tab1SubMode by remember { mutableStateOf(if (isAdmin) "RECON" else "TICKETS") } // RECON | TICKETS
     var isRunningRecon by remember { mutableStateOf(false) }
     var ticketSearch by remember { mutableStateOf("") }
     var ticketStatusFilter by remember { mutableStateOf("ALL") }
@@ -104,6 +104,7 @@ fun OrganizerDashboardScreen(
 
     var severityFilter by remember { mutableStateOf("ALL") }
     var showCreateEventSheet by remember { mutableStateOf(false) }
+    var showEventRevenueSheet by remember { mutableStateOf(false) }
     var showLogoutConfirmation by remember { mutableStateOf(false) }
 
     fun loadAll() {
@@ -115,17 +116,21 @@ fun OrganizerDashboardScreen(
                 if (dashRes.isSuccessful && dashRes.body()?.success == true && dashRes.body()?.data != null) {
                     dashboard = dashRes.body()!!.data!!
                 }
-                val reconRes = api.getPaymentReconciliation()
-                if (reconRes.isSuccessful && reconRes.body()?.success == true && reconRes.body()?.data != null) {
-                    reconciliation = reconRes.body()!!.data!!
+                if (isAdmin) {
+                    val reconRes = api.getPaymentReconciliation()
+                    if (reconRes.isSuccessful && reconRes.body()?.success == true && reconRes.body()?.data != null) {
+                        reconciliation = reconRes.body()!!.data!!
+                    }
                 }
                 val accRes = api.getManagedAccounts("ALL")
                 if (accRes.isSuccessful && accRes.body()?.success == true && accRes.body()?.data != null) {
                     accountsData = accRes.body()!!.data!!
                 }
-                val auditRes = api.getSecurityAuditLogs()
-                if (auditRes.isSuccessful && auditRes.body()?.success == true && auditRes.body()?.data != null) {
-                    auditLogs = auditRes.body()!!.data!!
+                if (isAdmin) {
+                    val auditRes = api.getSecurityAuditLogs()
+                    if (auditRes.isSuccessful && auditRes.body()?.success == true && auditRes.body()?.data != null) {
+                        auditLogs = auditRes.body()!!.data!!
+                    }
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -141,12 +146,20 @@ fun OrganizerDashboardScreen(
     val alertBadgeCount = dashboard.summary.securityAlerts
     val reconDiscrepancyBadge = reconciliation.summary.discrepancyCount
     val orgTabs = remember(alertBadgeCount, reconDiscrepancyBadge, isAdmin) {
-        listOf(
-            NavTabItem("Sự kiện", Icons.Default.Event),
-            NavTabItem("Đối soát", Icons.Default.AccountBalanceWallet, badgeCount = reconDiscrepancyBadge),
-            NavTabItem("Nhân sự", Icons.Default.SupervisorAccount),
-            NavTabItem("SIEM", Icons.Default.Shield, badgeCount = alertBadgeCount)
-        )
+        if (isAdmin) {
+            listOf(
+                NavTabItem("Sự kiện", Icons.Default.Event),
+                NavTabItem("Đối soát", Icons.Default.AccountBalanceWallet, badgeCount = reconDiscrepancyBadge),
+                NavTabItem("Nhân sự", Icons.Default.SupervisorAccount),
+                NavTabItem("SIEM", Icons.Default.Shield, badgeCount = alertBadgeCount)
+            )
+        } else {
+            listOf(
+                NavTabItem("Sự kiện", Icons.Default.Event),
+                NavTabItem("Vé", Icons.Default.ConfirmationNumber),
+                NavTabItem("Nhân sự", Icons.Default.SupervisorAccount)
+            )
+        }
     }
 
     AppBackground {
@@ -285,7 +298,7 @@ fun OrganizerDashboardScreen(
 
                                 // Role-Distinct Hero Summary Banner
                                 Surface(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().clickable { showEventRevenueSheet = true },
                                     shape = RoundedCornerShape(22.dp),
                                     shadowElevation = 6.dp,
                                     color = Color.Transparent
@@ -312,7 +325,7 @@ fun OrganizerDashboardScreen(
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = if (isAdmin) "Tổng doanh thu toàn hệ thống" else "Doanh thu bán vé thực nhận",
+                                                    text = if (isAdmin) "Tổng doanh thu toàn hệ thống" else "Doanh thu vé đã thanh toán",
                                                     fontSize = 11.sp,
                                                     color = Color(0xFFCBD5E1),
                                                     fontWeight = FontWeight.Medium
@@ -326,10 +339,17 @@ fun OrganizerDashboardScreen(
                                                     modifier = Modifier.padding(top = 2.dp)
                                                 )
                                                 Text(
-                                                    text = "${s.paidOrders} giao dịch VietQR · SePay đã gạch nợ",
+                                                    text = "${s.paidOrders} đơn đã thanh toán",
                                                     fontSize = 10.sp,
                                                     color = Color(0xFFBAE6FD),
                                                     modifier = Modifier.padding(top = 2.dp)
+                                                )
+                                                Text(
+                                                    text = "Xem doanh thu từng sự kiện ›",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(top = 8.dp)
                                                 )
                                             }
                                             Surface(
@@ -343,13 +363,13 @@ fun OrganizerDashboardScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Default.Memory,
+                                                        imageVector = if (isAdmin) Icons.Default.Memory else Icons.Default.VerifiedUser,
                                                         contentDescription = null,
                                                         tint = TerminalTextEmerald,
                                                         modifier = Modifier.size(13.dp)
                                                     )
                                                     Text(
-                                                        text = if (isAdmin) "ROOT · QR + NFC" else "ECDSA P-256",
+                                                        text = if (isAdmin) "ROOT · QR + NFC" else "VÉ ĐƯỢC BẢO VỆ",
                                                         fontSize = 9.sp,
                                                         fontWeight = FontWeight.ExtraBold,
                                                         fontFamily = FontFamily.Monospace,
@@ -437,17 +457,24 @@ fun OrganizerDashboardScreen(
                                         bg = WarningBg,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    OrgKpiCard(
-                                        title = "Cảnh báo SIEM",
-                                        value = "${s.securityAlerts}",
-                                        sub = "Chặn Replay / Bot / HMAC",
-                                        icon = Icons.Default.Security,
-                                        accent = DangerFg,
-                                        bg = DangerBg,
-                                        onClick = { activeTab = 3 },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    if (isAdmin) {
+                                        OrgKpiCard(
+                                            title = "Cảnh báo SIEM",
+                                            value = "${s.securityAlerts}",
+                                            sub = "Chặn Replay / Bot / HMAC",
+                                            icon = Icons.Default.Security,
+                                            accent = DangerFg,
+                                            bg = DangerBg,
+                                            onClick = { activeTab = 3 },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
+
+                                OrganizerRevenueChart(
+                                    days = dashboard.dailyRevenue,
+                                    accent = roleAccent
+                                )
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -602,8 +629,8 @@ fun OrganizerDashboardScreen(
 
                             // ================= TAB 1: ĐỐI SOÁT 3 BÊN & KIỂM SOÁT THU HỒI VÉ =================
                             1 -> {
-                                // Bộ chuyển đổi giữa Sổ Đối soát 3 bên và Thu hồi Vé
-                                Row(
+                                // Admin có thể chuyển giữa đối soát và kiểm soát vé.
+                                if (isAdmin) Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
@@ -635,7 +662,7 @@ fun OrganizerDashboardScreen(
                                     }
                                 }
 
-                                if (tab1SubMode == "RECON") {
+                                if (isAdmin && tab1SubMode == "RECON") {
                                     val rs = reconciliation.summary
                                     SemanticAlertBanner(
                                         type = if (rs.ledgerBalanced) AlertType.SUCCESS else AlertType.WARNING,
@@ -789,8 +816,8 @@ fun OrganizerDashboardScreen(
                                 } else {
                                 SemanticAlertBanner(
                                     type = AlertType.WARNING,
-                                    title = "Thu hồi Vé Tức Thì có Xác thực Sinh trắc học",
-                                    message = "Email khách được che mặt nạ (PII Masking). Mọi thao tác thu hồi vé nghi vấn đầu cơ/gian lận đều yêu cầu Vân tay/PIN và ghi vết vào nhật ký SIEM."
+                                    title = "Kiểm soát và thu hồi vé",
+                                    message = "Email khách được che một phần. Chọn lý do trước khi thu hồi; thao tác sẽ được ghi vào nhật ký kiểm toán."
                                 )
 
                                 OutlinedTextField(
@@ -986,15 +1013,15 @@ fun OrganizerDashboardScreen(
                             2 -> {
                                 SemanticAlertBanner(
                                     type = AlertType.INFO,
-                                    title = "Quản trị Định danh Nhân viên Soát vé & Khán giả",
-                                    message = "API đăng ký công khai đã khóa cứng vai trò CUSTOMER. Tài khoản STAFF soát vé chỉ được cấp phát tại cổng này kèm mã hóa SĐT bằng AES-256-GCM."
+                                    title = "Quản lý nhân viên và khán giả",
+                                    message = "Thêm nhân viên soát vé, theo dõi tài khoản và quản lý quyền truy cập khi cần. Khán giả tự đăng ký trong ứng dụng."
                                 )
 
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     OrgKpiCard(
                                         title = "Nhân viên soát vé",
                                         value = "${accountsData.staffCount}",
-                                        sub = "Quyền quét QR / NFC",
+                                        sub = "Có thể soát vé tại cổng",
                                         icon = Icons.Default.Badge,
                                         accent = SuccessFg,
                                         bg = SuccessBg,
@@ -1003,7 +1030,7 @@ fun OrganizerDashboardScreen(
                                     OrgKpiCard(
                                         title = "Tài khoản khán giả",
                                         value = "${accountsData.customerCount}",
-                                        sub = "${accountsData.lockedCount} TK đang bị khóa",
+                                        sub = "${accountsData.lockedCount} tài khoản đang bị khóa",
                                         icon = Icons.Default.People,
                                         accent = roleAccent,
                                         bg = InfoBg,
@@ -1019,7 +1046,7 @@ fun OrganizerDashboardScreen(
                                 ) {
                                     Icon(Icons.Default.PersonAdd, null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(7.dp))
-                                    Text("Cấp tài khoản Nhân viên Soát vé mới (STAFF)", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text("Thêm nhân viên soát vé", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                                 }
 
                                 Row(
@@ -1074,23 +1101,16 @@ fun OrganizerDashboardScreen(
                                                 ) {
                                                     Surface(shape = RoundedCornerShape(6.dp), color = roleBg) {
                                                         Text(
-                                                            text = acc.role,
+                                                            text = when (acc.role) {
+                                                                "STAFF" -> "NHÂN VIÊN"
+                                                                "ORGANIZER" -> "BAN TỔ CHỨC"
+                                                                else -> "KHÁN GIẢ"
+                                                            },
                                                             fontSize = 9.sp,
                                                             fontWeight = FontWeight.ExtraBold,
                                                             color = roleFg,
                                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                         )
-                                                    }
-                                                    if (!acc.oauthProvider.isNullOrBlank()) {
-                                                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFF1F5F9)) {
-                                                            Text(
-                                                                text = "OAUTH2",
-                                                                fontSize = 8.5.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = PrimaryNavy,
-                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                                            )
-                                                        }
                                                     }
                                                     if (!acc.isActive || acc.isLockedOut) {
                                                         Surface(shape = RoundedCornerShape(6.dp), color = DangerBg) {
@@ -1114,9 +1134,9 @@ fun OrganizerDashboardScreen(
                                                 )
                                                 Text(
                                                     text = if (acc.role == "STAFF") {
-                                                        "Đã quét soát vé: ${acc.totalScans} lượt · Keystore: ${if (acc.isDeviceBound) "Đã gắn máy" else "Chưa gắn"}"
+                                                        "Đã soát vé: ${acc.totalScans} lượt · Thiết bị: ${if (acc.isDeviceBound) "Đã liên kết" else "Chưa liên kết"}"
                                                     } else {
-                                                        "Vé đang sở hữu: ${acc.activeTickets} vé · Keystore: ${if (acc.isDeviceBound) "Đã gắn máy" else "Chưa gắn"}"
+                                                        "Vé đang sở hữu: ${acc.activeTickets} vé · Thiết bị: ${if (acc.isDeviceBound) "Đã liên kết" else "Chưa liên kết"}"
                                                     },
                                                     fontSize = 10.sp,
                                                     color = TextSubtle
@@ -1378,7 +1398,7 @@ fun OrganizerDashboardScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Chọn lý do ghi vào nhật ký kiểm toán SIEM trước khi xác thực sinh trắc học:",
+                        text = "Chọn lý do thu hồi để ghi vào nhật ký kiểm toán:",
                         fontSize = 12.sp,
                         color = TextMuted
                     )
@@ -1443,6 +1463,81 @@ fun OrganizerDashboardScreen(
         )
     }
 
+    if (showEventRevenueSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showEventRevenueSheet = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 30.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Doanh thu theo sự kiện",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextDark
+                )
+                Text(
+                    text = "Tổng ${formatter.format(dashboard.summary.totalRevenue)} ₫ từ ${dashboard.summary.paidOrders} đơn đã thanh toán",
+                    fontSize = 12.sp,
+                    color = TextMuted
+                )
+                if (dashboard.eventRevenue.isEmpty()) {
+                    Text(
+                        text = "Chưa có sự kiện để hiển thị doanh thu.",
+                        fontSize = 12.sp,
+                        color = TextMuted,
+                        modifier = Modifier.padding(vertical = 20.dp)
+                    )
+                } else {
+                    dashboard.eventRevenue.forEach { event ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, BorderLight)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = event.title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextDark,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${event.paidOrders} đơn đã thanh toán",
+                                        fontSize = 11.sp,
+                                        color = TextMuted
+                                    )
+                                }
+                                Text(
+                                    text = "${formatter.format(event.revenue)} ₫",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = roleAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (showLogoutConfirmation) {
         LogoutConfirmationDialog(
             onDismiss = { showLogoutConfirmation = false },
@@ -1489,7 +1584,7 @@ fun OrganizerDashboardScreen(
                     Text("Phát hành sự kiện mới", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
                 }
                 Text(
-                    text = "Vé bán ra sẽ tự động được gắn chữ ký số ECDSA P-256 của máy chủ và sinh hạt giống QR TOTP 30s.",
+                    text = "Vé của sự kiện sẽ được kiểm tra khi khách vào cổng.",
                     fontSize = 11.sp,
                     color = TextMuted
                 )
@@ -1528,7 +1623,7 @@ fun OrganizerDashboardScreen(
                                 val res = ApiClient.getService(context).createEvent(
                                     CreateEventRequest(
                                         title = evTitle.trim(),
-                                        description = "[CONCERT] Sự kiện phát hành trực tiếp từ cổng Quản Trị, bảo vệ chống vé giả bằng chữ ký ECDSA P-256.",
+                                        description = "Sự kiện do ban tổ chức tạo trên SecureTicket.",
                                         location = evLocation.trim(),
                                         startTime = "2026-12-30T19:30:00",
                                         endTime = "2026-12-30T23:00:00",
@@ -1568,7 +1663,7 @@ fun OrganizerDashboardScreen(
         var stName by remember { mutableStateOf("") }
         var stEmail by remember { mutableStateOf("") }
         var stPhone by remember { mutableStateOf("") }
-        var stPassword by remember { mutableStateOf("StaffGate@2026") }
+        var stPassword by remember { mutableStateOf("") }
         var isCreatingStaff by remember { mutableStateOf(false) }
 
         ModalBottomSheet(
@@ -1583,9 +1678,9 @@ fun OrganizerDashboardScreen(
                     .padding(bottom = 30.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                Text("Cấp tài khoản Nhân viên Soát vé (STAFF)", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
+                Text("Thêm nhân viên soát vé", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
                 Text(
-                    "Nhân viên chỉ có quyền quét xác thực mã QR TOTP 30s & NFC HCE tại cổng (Least Privilege RBAC).",
+                    "Tài khoản này dùng để kiểm tra vé tại cổng sự kiện.",
                     fontSize = 11.sp,
                     color = TextMuted
                 )
@@ -1602,7 +1697,7 @@ fun OrganizerDashboardScreen(
                     value = stEmail,
                     onValueChange = { stEmail = it },
                     label = { Text("Email đăng nhập ca trực") },
-                    placeholder = { Text("VD: staff.gate2@secureticket.com") },
+                    placeholder = { Text("VD: nhanvien@example.com") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
@@ -1610,7 +1705,7 @@ fun OrganizerDashboardScreen(
                 OutlinedTextField(
                     value = stPhone,
                     onValueChange = { stPhone = it },
-                    label = { Text("Số điện thoại (Mã hóa AES-256-GCM)") },
+                    label = { Text("Số điện thoại") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
@@ -1618,7 +1713,7 @@ fun OrganizerDashboardScreen(
                 OutlinedTextField(
                     value = stPassword,
                     onValueChange = { stPassword = it },
-                    label = { Text("Mật khẩu khởi tạo (>= 8 ký tự)") },
+                    label = { Text("Mật khẩu (ít nhất 8 ký tự)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
@@ -1626,7 +1721,7 @@ fun OrganizerDashboardScreen(
                 Button(
                     onClick = {
                         if (stName.isBlank() || stEmail.isBlank() || stPassword.length < 8) {
-                            Toast.makeText(context, "Nhập đủ Họ tên, Email và Mật khẩu >= 8 ký tự", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Vui lòng nhập họ tên, email và mật khẩu ít nhất 8 ký tự", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
                         isCreatingStaff = true

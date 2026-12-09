@@ -43,30 +43,80 @@ router.get('/', async (req, res) => {
  */
 router.get('/organizer/dashboard', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN'), async (req, res) => {
   try {
+    const isAdmin = req.user.role === 'ADMIN';
+    const organizerFilter = isAdmin ? '' : ' AND e.organizer_id = ?';
+    const organizerParams = isAdmin ? [] : [req.user.id];
     const [revRows] = await pool.execute(
       `SELECT COALESCE(SUM(amount), 0) as totalRevenue, COUNT(*) as paidOrders
-       FROM orders WHERE status = 'PAID'`
+       FROM orders o JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'${organizerFilter}`,
+      organizerParams
     );
+    const [eventRevenueRows] = await pool.execute(
+      `SELECT e.id AS eventId, e.title AS title,
+              COALESCE(SUM(o.amount), 0) AS revenue, COUNT(o.id) AS paidOrders
+       FROM events e
+       LEFT JOIN orders o ON o.event_id = e.id AND o.status = 'PAID'
+       WHERE 1 = 1${organizerFilter}
+       GROUP BY e.id, e.title
+       ORDER BY revenue DESC, e.title ASC`,
+      organizerParams
+    );
+    const eventRevenue = eventRevenueRows.map(row => ({
+      eventId: row.eventId,
+      title: row.title,
+      revenue: Number(row.revenue || 0),
+      paidOrders: Number(row.paidOrders || 0)
+    }));
+    const [todayRows] = await pool.execute("SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS today");
+    const [dailyRows] = await pool.execute(
+      `SELECT DATE_FORMAT(o.paid_at, '%Y-%m-%d') AS day,
+              COALESCE(SUM(o.amount), 0) AS revenue, COUNT(*) AS paidOrders
+       FROM orders o JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'
+         AND o.paid_at >= CURDATE() - INTERVAL 6 DAY
+         AND o.paid_at < CURDATE() + INTERVAL 1 DAY${organizerFilter}
+       GROUP BY DATE_FORMAT(o.paid_at, '%Y-%m-%d')
+       ORDER BY day`,
+      organizerParams
+    );
+    const today = todayRows[0].today;
+    const revenueByDay = new Map(dailyRows.map(row => [row.day, row]));
+    const dailyRevenue = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(`${today}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - 6 + index);
+      const day = date.toISOString().slice(0, 10);
+      const row = revenueByDay.get(day);
+      return {
+        day,
+        revenue: Number(row?.revenue || 0),
+        paidOrders: Number(row?.paidOrders || 0)
+      };
+    });
     const [tktRows] = await pool.execute(
       `SELECT
          COUNT(*) as totalIssued,
-         SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) as activeTickets,
-         SUM(CASE WHEN status = 'USED' THEN 1 ELSE 0 END) as checkedInTickets,
-         SUM(CASE WHEN status = 'REVOKED' THEN 1 ELSE 0 END) as revokedTickets
-       FROM tickets`
+         SUM(CASE WHEN t.status = 'ACTIVE' THEN 1 ELSE 0 END) as activeTickets,
+         SUM(CASE WHEN t.status = 'USED' THEN 1 ELSE 0 END) as checkedInTickets,
+         SUM(CASE WHEN t.status = 'REVOKED' THEN 1 ELSE 0 END) as revokedTickets
+       FROM tickets t JOIN events e ON e.id = t.event_id
+       WHERE 1 = 1${organizerFilter}`,
+      organizerParams
     );
-    const [alertRows] = await pool.execute(
+    const [alertRows] = isAdmin ? await pool.execute(
       `SELECT COUNT(*) as securityAlerts
        FROM security_audit_logs
        WHERE severity IN ('CRITICAL', 'HIGH', 'WARNING')`
-    );
+    ) : [[{ securityAlerts: 0 }]];
     const [events] = await pool.execute(
       `SELECT e.id, e.title, e.location, e.start_time, e.total_tickets, e.available_tickets,
               e.ticket_price, e.status,
               (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id) as issued_count,
               (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status = 'USED') as used_count
        FROM events e
-       ORDER BY e.start_time ASC`
+       WHERE 1 = 1${organizerFilter}
+       ORDER BY e.start_time ASC`,
+      organizerParams
     );
     const [recentTickets] = await pool.execute(
       `SELECT t.id, t.ticket_code, t.status, t.issued_at,
@@ -74,8 +124,10 @@ router.get('/organizer/dashboard', authenticateToken, authorizeRoles('ORGANIZER'
        FROM tickets t
        JOIN events e ON t.event_id = e.id
        JOIN users u ON t.current_owner_id = u.id
+       WHERE 1 = 1${organizerFilter}
        ORDER BY t.issued_at DESC
-       LIMIT 25`
+       LIMIT 25`,
+      organizerParams
     );
 
     // Mask email để bảo vệ PII khách hàng trên bảng quản trị
@@ -102,6 +154,8 @@ router.get('/organizer/dashboard', authenticateToken, authorizeRoles('ORGANIZER'
           revokedTickets: Number(tktRows[0]?.revokedTickets || 0),
           securityAlerts: Number(alertRows[0]?.securityAlerts || 0)
         },
+        eventRevenue,
+        dailyRevenue,
         events,
         recentTickets: maskedTickets
       }
