@@ -36,11 +36,9 @@ import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.LogoutRequest
 import com.example.quan_ly_ticket.data.model.ValidationLogItem
 import com.example.quan_ly_ticket.data.model.ValidationStats
-import com.example.quan_ly_ticket.ui.components.AlertType
 import com.example.quan_ly_ticket.ui.components.EventCardSkeleton
 import com.example.quan_ly_ticket.ui.components.GlassCard
 import com.example.quan_ly_ticket.ui.components.LogoutConfirmationDialog
-import com.example.quan_ly_ticket.ui.components.SemanticAlertBanner
 import com.example.quan_ly_ticket.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -181,7 +179,7 @@ fun StaffDashboardScreen(
                                             .background(AccentMint)
                                     )
                                     Text(
-                                        text = "STAFF · CỔNG SOÁT VÉ",
+                                        text = "NHÂN VIÊN · SOÁT VÉ",
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = SuccessFg
@@ -285,7 +283,7 @@ fun StaffDashboardScreen(
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "Xác thực chữ ký ECDSA P-256 · TOTP 30s · NFC HCE",
+                                    text = "Quét vé để kiểm tra và ghi nhận lượt vào",
                                     fontSize = 11.sp,
                                     color = Color(0xFFCBD5E1)
                                 )
@@ -360,7 +358,7 @@ fun StaffDashboardScreen(
                         ) {
                             Icon(Icons.Default.Nfc, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Chạm NFC HCE", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Quét vé NFC", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -378,7 +376,7 @@ fun StaffDashboardScreen(
                     modifier = Modifier.weight(1f)
                 )
                 StaffStatTile(
-                    label = "Chặn Replay",
+                    label = "Quét lại bị chặn",
                     value = "${stats.replayBlockedCount}",
                     sub = "Vé quét lại lần 2",
                     icon = Icons.Default.GppBad,
@@ -391,7 +389,7 @@ fun StaffDashboardScreen(
                 StaffStatTile(
                     label = "Từ chối khác",
                     value = "$otherRejectedCount",
-                    sub = "Sai TOTP / Chữ ký",
+                    sub = "Vé không được chấp nhận",
                     icon = Icons.Default.Block,
                     accent = WarningFg,
                     bg = WarningBg,
@@ -407,13 +405,6 @@ fun StaffDashboardScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
-
-            // Least-Privilege Security Notice
-            SemanticAlertBanner(
-                type = AlertType.INFO,
-                title = "Phân quyền Tối thiểu (Least Privilege RBAC)",
-                message = "Tài khoản STAFF chỉ có quyền xác thực QR/NFC tại cổng. Dữ liệu doanh thu, phát hành sự kiện và quyền thu hồi vé được tách biệt cho ORGANIZER & ADMIN."
-            )
 
             // Live Check-in Audit Feed Header
             Row(
@@ -468,7 +459,7 @@ fun StaffDashboardScreen(
                     "ALL" to "Tất cả (${logs.size})",
                     "SUCCESS" to "Hợp lệ (${logs.count { it.result == "SUCCESS" }})",
                     "BLOCKED" to "Bị chặn (${logs.count { it.result != "SUCCESS" }})",
-                    "NFC" to "NFC HCE (${logs.count { it.method?.contains("NFC", true) == true }})"
+                    "NFC" to "NFC (${logs.count { it.method?.contains("NFC", true) == true }})"
                 ).forEach { (key, label) ->
                     val active = filterMode == key
                     Box(
@@ -501,7 +492,7 @@ fun StaffDashboardScreen(
                             color = TextDark
                         )
                         Text(
-                            text = "Bấm 'Quét QR Động' hoặc 'Chạm NFC HCE' để bắt đầu kiểm tra vé khách tại cổng.",
+                            text = "Chọn quét QR hoặc NFC để kiểm tra vé tại cổng.",
                             fontSize = 11.sp,
                             color = TextMuted
                         )
@@ -560,7 +551,7 @@ fun StaffDashboardScreen(
                                             color = if (isNfc) PurpleBg else InfoBg
                                         ) {
                                             Text(
-                                                text = if (isNfc) "NFC HCE" else "QR TOTP",
+                                                text = if (isNfc) "NFC" else "QR",
                                                 fontSize = 8.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = if (isNfc) PurpleText else InfoFg,
@@ -575,7 +566,7 @@ fun StaffDashboardScreen(
                                         Text(
                                             text = when (item.result) {
                                                 "SUCCESS" -> "HỢP LỆ"
-                                                "FAILED_ALREADY_USED" -> "CHẶN REPLAY"
+                                                "FAILED_ALREADY_USED" -> "ĐÃ QUÉT TRƯỚC"
                                                 "FAILED_REVOKED" -> "ĐÃ THU HỒI"
                                                 "FAILED_DEVICE_MISMATCH" -> "SAI THIẾT BỊ"
                                                 else -> "TỪ CHỐI"

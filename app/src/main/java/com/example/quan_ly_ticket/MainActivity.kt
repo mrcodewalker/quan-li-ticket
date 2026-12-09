@@ -276,23 +276,6 @@ class MainActivity : FragmentActivity() {
                                     onLoginSuccess = { role ->
                                         sessionEpoch += 1
                                         currentScreen = homeScreenForRole(role)
-                                    },
-                                    onTriggerBiometric = {
-                                        showBiometricPrompt(
-                                            title = "Xác thực mở Ví vé SecureTicket",
-                                            subtitle = "Quét Face ID, Vân tay hoặc dùng cảm biến sinh trắc học thiết bị",
-                                            allowEmulatorFallback = false
-                                        ) {
-                                            if (!securePrefs.getAccessToken().isNullOrEmpty()) {
-                                                currentScreen = homeScreenForRole()
-                                            } else {
-                                                Toast.makeText(
-                                                    this@MainActivity,
-                                                    "Xác thực sinh trắc học thành công! Hãy đăng nhập mật khẩu lần đầu để tạo phiên.",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        }
                                     }
                                 )
 

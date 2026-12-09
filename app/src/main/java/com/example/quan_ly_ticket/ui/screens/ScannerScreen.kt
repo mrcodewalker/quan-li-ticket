@@ -115,7 +115,6 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
     var check2Ecdsa by remember { mutableStateOf<Boolean?>(null) }
     var check3Totp by remember { mutableStateOf<Boolean?>(null) }
     var check4Replay by remember { mutableStateOf<Boolean?>(null) }
-    var gateLatencyMs by remember { mutableLongStateOf(0L) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -179,7 +178,6 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
         check4Replay = null
 
         scope.launch {
-            val startNs = System.nanoTime()
             try {
                 val parsed = try { JSONObject(qrString.trim()) } catch (_: Exception) { null }
                 check1Json = parsed != null &&
@@ -191,7 +189,6 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
                 }
 
                 val response = ApiClient.getService(context).validateQr(ValidateQrRequest(qrString.trim()))
-                gateLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
                 val errorResponse = if (!response.isSuccessful) {
                     val rawError = response.errorBody()?.string()
@@ -248,7 +245,6 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
                 }
                 SecurityDebugLog.action(operatorRole, "gate_qr_result", "request_failed", failed = true)
                 reportQrChecks(QrValidationChecks())
-                gateLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 validationResult = false to "Lỗi kết nối: ${exception.message ?: "Không thể kết nối máy chủ"}"
             } finally {
                 isValidating = false
@@ -306,7 +302,7 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
                     operatorRole, "gate_nfc_result", if (success) "accepted" else "rejected", failed = !success
                 )
                 isValidating = false
-                validationMethod = "NFC HCE"
+                validationMethod = "NFC"
                 validationResult = success to message
                 verifiedData = data
             }
@@ -325,7 +321,6 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
         check2Ecdsa = null
         check3Totp = null
         check4Replay = null
-        gateLatencyMs = 0L
         scanLocked.set(false)
         barcodeCallback?.let { barcodeView?.decodeSingle(it) }
     }
@@ -458,7 +453,7 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
                 }
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = if (isValidating) "Đang kiểm tra chữ ký và mã TOTP" else "Giữ mã QR của khách trong khung hình",
+                    text = if (isValidating) "Đang kiểm tra vé" else "Giữ mã QR của khách trong khung hình",
                     color = Color(0xFFD4DBE6), fontSize = 12.sp, textAlign = TextAlign.Center
                 )
             }
@@ -477,7 +472,6 @@ fun ScannerScreen(initialMode: String = "qr", onBack: () -> Unit) {
                 showManualInput = showManualInput,
                 manualQrInput = manualQrInput,
                 checkStates = listOf(check1Json, check2Ecdsa, check3Totp, check4Replay),
-                gateLatencyMs = gateLatencyMs,
                 onSelectMode = ::selectMode,
                 onToggleManual = { showManualInput = !showManualInput },
                 onManualInputChange = { manualQrInput = it },
@@ -581,7 +575,6 @@ private fun ScannerBottomPanel(
     showManualInput: Boolean,
     manualQrInput: String,
     checkStates: List<Boolean?>,
-    gateLatencyMs: Long,
     onSelectMode: (ScannerMode) -> Unit,
     onToggleManual: () -> Unit,
     onManualInputChange: (String) -> Unit,
@@ -591,7 +584,7 @@ private fun ScannerBottomPanel(
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (validationResult != null) {
             ValidationResultCard(validationResult, verifiedData, validationMethod)
-            if (checkStates.any { it != null }) GateChecks(checkStates, gateLatencyMs)
+            if (checkStates.any { it != null }) GateChecks(checkStates)
             if (validationMethod == "QR") {
                 Button(
                     onClick = onScanAgain,
@@ -690,12 +683,12 @@ private fun ValidationResultCard(
 }
 
 @Composable
-private fun GateChecks(checkStates: List<Boolean?>, gateLatencyMs: Long) {
+private fun GateChecks(checkStates: List<Boolean?>) {
     val labels = listOf(
-        "Cấu trúc JSON & đồng bộ giờ",
-        "Chữ ký Server ECDSA P-256",
-        "Mã TOTP xoay vòng",
-        "Chống phát lại (Anti-Replay)"
+        "Mã vé đúng định dạng",
+        "Vé do hệ thống phát hành",
+        "Mã vé còn hiệu lực",
+        "Vé chưa được sử dụng"
     )
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xD90A111D))
@@ -703,8 +696,7 @@ private fun GateChecks(checkStates: List<Boolean?>, gateLatencyMs: Long) {
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("KIỂM TRA BẢO MẬT", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
-            if (gateLatencyMs > 0) Text("${gateLatencyMs} ms", color = TerminalTextCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("KẾT QUẢ KIỂM TRA VÉ", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
         }
         labels.forEachIndexed { index, label ->
             val state = checkStates.getOrNull(index)
@@ -777,7 +769,7 @@ private fun NfcScannerView(
         Text(if (validationResult == null) "Sẵn sàng quét NFC" else if (validationResult.first) "Vé đã được xác thực" else "Không thể xác thực vé", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
         Spacer(Modifier.height(9.dp))
         Text(
-            validationResult?.second ?: if (isValidating) "Đang trao đổi challenge-response…" else "Đưa điện thoại của khách đến gần thiết bị để xác thực bằng NFC HCE.",
+            validationResult?.second ?: if (isValidating) "Đang kiểm tra vé…" else "Đưa điện thoại của khách đến gần thiết bị để quét vé NFC.",
             color = Color(0xFFB9C5D5), fontSize = 13.sp, lineHeight = 20.sp, textAlign = TextAlign.Center
         )
         if (validationResult?.first == true) {

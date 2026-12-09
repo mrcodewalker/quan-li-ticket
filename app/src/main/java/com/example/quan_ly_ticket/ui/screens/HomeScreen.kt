@@ -1929,42 +1929,6 @@ private fun SettingsView(
 
                 HorizontalDivider(color = BorderLight)
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 15.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Https,
-                        contentDescription = null,
-                        tint = SuccessFg,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Ghim chứng chỉ TLS (SPKI SHA-256)",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextDark
-                        )
-                        Text(
-                            text = ApiClient.PRIMARY_SERVER_SPKI_PIN.take(30) + "...",
-                            fontSize = 10.sp,
-                            color = TextMuted
-                        )
-                    }
-                    Text(
-                        text = if (ApiClient.baseUrl.startsWith("https://")) "ACTIVE" else "READY",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (ApiClient.baseUrl.startsWith("https://")) SuccessFg else PrimaryBlue
-                    )
-                }
-
-                HorizontalDivider(color = BorderLight)
-
                 // About item
                 Row(
                     modifier = Modifier
