@@ -125,7 +125,7 @@ app.get('/health', (req, res) => {
       deviceBinding: true,
       antiReplay: true,
       dualTokenRotation: true,
-      oauth2PkceS256: true,
+      firebaseGoogleAuthConfigured: Boolean(process.env.FIREBASE_PROJECT_ID),
       captchaChallenge: true,
       tlsSpkiPinning: ensureTlsCredentials().spkiPinSha256,
       paymentReconciliation3Way: true,

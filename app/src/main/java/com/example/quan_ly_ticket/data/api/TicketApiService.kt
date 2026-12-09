@@ -11,21 +11,17 @@ internal annotation class SecurityAction(val name: String)
 
 interface TicketApiService {
 
-    // --- Authentication, CAPTCHA, OAuth 2.0 PKCE & Account Management ---
+    // --- Authentication, CAPTCHA, Firebase Google Sign-In & Account Management ---
     @GET("api/auth/captcha")
     suspend fun getCaptcha(): Response<ApiResponse<CaptchaChallengeData>>
 
     @SecurityAction("account_register")
     @POST("api/auth/register")
-    suspend fun register(@Body request: RegisterRequest): Response<ApiResponse<User>>
+    suspend fun register(@Body request: RegisterRequest): Response<ApiResponse<RegisterData>>
 
     @SecurityAction("login")
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequest): Response<ApiResponse<LoginData>>
-
-    @SecurityAction("oauth2_authorize")
-    @POST("api/auth/oauth/authorize")
-    suspend fun authorizeOAuthPkce(@Body request: OAuthAuthorizeRequest): Response<ApiResponse<OAuthAuthorizeData>>
 
     @SecurityAction("oauth2_token_exchange")
     @POST("api/auth/oauth/token")

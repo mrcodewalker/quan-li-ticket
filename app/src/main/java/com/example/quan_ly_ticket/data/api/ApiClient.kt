@@ -27,8 +27,8 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 object ApiClient {
-    // URL mặc định (hỗ trợ chuyển đổi linh hoạt giữa HTTP port 5000 và HTTPS TLS-Pinned port 5443)
-    var baseUrl: String = "http://42.96.5.186:5000/"
+    private const val DEFAULT_BASE_URL = "https://42.96.5.186:5443/"
+    var baseUrl: String = DEFAULT_BASE_URL
 
     // Mã băm SPKI SHA-256 thật của chứng chỉ X.509 ECDSA P-256 Server + Backup Let's Encrypt ISRG Root X1
     const val PRIMARY_SERVER_SPKI_PIN = "sha256/uJxAioDniUwtVWBcOuRBBVrOSMP9ad6v/lFksye4H4I="
@@ -49,6 +49,9 @@ object ApiClient {
     private var retrofit: Retrofit? = null
     private var apiService: TicketApiService? = null
     private var urlRestoredFromPrefs: Boolean = false
+
+    private fun normalizeBaseUrl(url: String): String =
+        if (url.endsWith("/")) url else "$url/"
 
     /**
      * Xây dựng X509TrustManager kết hợp System Root CA của Android và Chứng chỉ TLS X.509 neo sẵn trong @raw/secureticket_tls_cert
@@ -144,7 +147,8 @@ object ApiClient {
         if (!urlRestoredFromPrefs) {
             urlRestoredFromPrefs = true
             securePrefs.getServerBaseUrl()?.takeIf { it.startsWith("http") }?.let { saved ->
-                baseUrl = if (saved.endsWith("/")) saved else "$saved/"
+                baseUrl = normalizeBaseUrl(saved)
+                if (baseUrl != saved) securePrefs.saveServerBaseUrl(baseUrl)
             }
         }
 
@@ -217,7 +221,7 @@ object ApiClient {
     }
 
     fun updateBaseUrl(newUrl: String, context: Context) {
-        val normalized = if (newUrl.endsWith("/")) newUrl else "$newUrl/"
+        val normalized = normalizeBaseUrl(newUrl)
         baseUrl = normalized
         SecurePreferences(context.applicationContext).saveServerBaseUrl(normalized)
         retrofit = null

@@ -1,6 +1,5 @@
 import express from 'express';
 import crypto from 'crypto';
-import https from 'https';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
@@ -17,11 +16,11 @@ import {
   clearRiskAttempts
 } from '../services/captchaService.js';
 import { createUserNotification } from '../services/notificationService.js';
+import { verifyFirebaseEmailToken, verifyFirebaseGoogleToken } from '../services/firebase-auth-service.js';
 
 const router = express.Router();
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MINUTES = 15;
-const OAUTH_CODE_TTL_MS = 2 * 60 * 1000; // 120s theo khuyến nghị RFC 6749
 
 // Tiered Rate Limiters (Phase 3 + Mở rộng phủ kín Auth & OAuth & CAPTCHA)
 const loginRateLimiter = createRateLimiter({
@@ -48,32 +47,15 @@ const oauthRateLimiter = createRateLimiter({
   keyPrefix: 'auth_oauth'
 });
 
+
 /**
  * Sổ cái theo dõi vòng đời Refresh Token (kết hợp MySQL user_refresh_tokens + In-Memory Cache)
  */
 const refreshTokenStore = new Map();
 
-/**
- * Kho lưu trữ tạm Authorization Code cho luồng OAuth 2.0 + PKCE (RFC 6749 & RFC 7636)
- * code -> { userId, clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, expiresAt, consumed }
- */
-const oauthCodeStore = new Map();
 
 function hashToken(rawToken) {
   return crypto.createHash('sha256').update(String(rawToken)).digest('hex');
-}
-
-function base64UrlEncode(buffer) {
-  return buffer
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-}
-
-function computePkceS256Challenge(codeVerifier) {
-  const hash = crypto.createHash('sha256').update(String(codeVerifier), 'ascii').digest();
-  return base64UrlEncode(hash);
 }
 
 function maskPhone(rawPhone) {
@@ -83,15 +65,6 @@ function maskPhone(rawPhone) {
     return `${digits.slice(0, 4)}***${digits.slice(-3)}`;
   }
   return digits ? '***' : 'Chưa cập nhật';
-}
-
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 export async function ensureRefreshTokenTable() {
@@ -190,33 +163,6 @@ function issueTokenPair(user, extraClaims = {}) {
   return { accessToken, refreshToken };
 }
 
-function verifyGoogleIdTokenRemote(idToken) {
-  return new Promise((resolve, reject) => {
-    const url = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`;
-    const req = https.get(url, { timeout: 6000 }, (resp) => {
-      let raw = '';
-      resp.on('data', chunk => { raw += chunk; });
-      resp.on('end', () => {
-        try {
-          const parsed = JSON.parse(raw);
-          if (resp.statusCode === 200 && parsed.email) {
-            resolve(parsed);
-          } else {
-            reject(new Error(parsed.error_description || parsed.error || 'Invalid Google ID Token'));
-          }
-        } catch (e) {
-          reject(e);
-        }
-      });
-    });
-    req.on('error', reject);
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Google OAuth tokeninfo timeout'));
-    });
-  });
-}
-
 /**
  * 0. Phát hành thử thách CAPTCHA hình ảnh PNG chống Bot tự động
  * GET /api/auth/captcha
@@ -232,17 +178,17 @@ router.get('/captcha', captchaRateLimiter, (req, res) => {
 });
 
 /**
- * 1. Đăng ký tài khoản Khán giả công khai (Bắt buộc CAPTCHA + Rate Limit + Khóa cứng Role CUSTOMER)
+ * 1. Đăng ký tài khoản mới ở trạng thái chờ xác minh email Firebase.
  */
 router.post(
   '/register',
   registerRateLimiter,
   validateRequestSchema({
-    requiredFields: ['email', 'password', 'fullName', 'captchaId', 'captchaAnswer'],
-    allowedFields: ['email', 'password', 'fullName', 'phone', 'role', 'captchaId', 'captchaAnswer']
+    requiredFields: ['email', 'fullName', 'captchaId', 'captchaAnswer', 'firebaseIdToken'],
+    allowedFields: ['email', 'fullName', 'phone', 'role', 'captchaId', 'captchaAnswer', 'firebaseIdToken']
   }),
   async (req, res) => {
-    const { email, password, fullName, phone, role, captchaId, captchaAnswer } = req.body;
+    const { email, fullName, phone, role, captchaId, captchaAnswer, firebaseIdToken } = req.body;
     const { ip, userAgent } = getClientInfo(req);
 
     // Chặn leo thang đặc quyền qua API đăng ký công khai
@@ -285,58 +231,78 @@ router.post(
       return res.status(400).json({ success: false, error: 'Định dạng Email không hợp lệ.' });
     }
 
-    if (String(password).length < 8) {
+    const displayName = typeof fullName === 'string' ? fullName.trim() : '';
+    if (!displayName || displayName.length > 255 ||
+        typeof firebaseIdToken !== 'string' || firebaseIdToken.length < 100 || firebaseIdToken.length > 8192) {
       return res.status(400).json({
         success: false,
-        error: 'Mật khẩu phải có tối thiểu 8 ký tự.'
+        error: 'Thông tin đăng ký hoặc Firebase ID token không hợp lệ.'
       });
     }
 
     try {
-      const [existing] = await pool.execute('SELECT id FROM users WHERE LOWER(email) = ?', [cleanEmail]);
+      const identity = await verifyFirebaseEmailToken(firebaseIdToken);
+      if (identity.email.trim().toLowerCase() !== cleanEmail) {
+        return res.status(401).json({ success: false, error: 'Email không khớp tài khoản Firebase.' });
+      }
+      const [existing] = await pool.execute(
+        'SELECT id, oauth_provider, oauth_sub, is_active FROM users WHERE LOWER(email) = ?', [cleanEmail]
+      );
       if (existing.length > 0) {
+        if (existing[0].oauth_provider === 'FIREBASE_EMAIL_PENDING' &&
+            existing[0].oauth_sub === identity.uid && !existing[0].is_active) {
+          return res.json({
+            success: true,
+            message: 'Tài khoản đang chờ xác minh email Firebase.',
+            data: { userId: existing[0].id, email: cleanEmail, emailVerified: false }
+          });
+        }
         return res.status(409).json({ success: false, error: 'Email này đã được đăng ký trên hệ thống.' });
       }
 
-      const saltRounds = 12;
-      const passwordHash = await bcrypt.hash(password, saltRounds);
+      const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
       const userId = uuidv4();
       const assignedRole = 'CUSTOMER';
       const encryptedPhone = phone ? encryptCustomerPII(phone) : null;
 
       await pool.execute(
-        `INSERT INTO users (id, email, password_hash, full_name, phone, role, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, 1)`,
-        [userId, cleanEmail, passwordHash, fullName.trim(), encryptedPhone, assignedRole]
+        `INSERT INTO users (id, email, password_hash, full_name, phone, role, is_active, oauth_provider, oauth_sub)
+         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 0, 'FIREBASE_EMAIL_PENDING', ?)`,
+        [userId, cleanEmail, passwordHash, displayName, encryptedPhone, identity.uid]
       );
 
       await logSecurityEvent({
         userId,
-        action: 'USER_REGISTER',
+        action: 'USER_REGISTER_PENDING_EMAIL_VERIFICATION',
         severity: 'INFO',
         ipAddress: ip,
         userAgent,
         details: { email: cleanEmail, role: assignedRole, piiEncrypted: !!encryptedPhone, captchaVerified: true }
-      });
-
-      await createUserNotification({
-        userId,
-        type: 'SECURITY',
-        title: 'Chào mừng đến với SecureTicket',
-        message: 'Tài khoản khán giả của bạn đã được kích hoạt bảo vệ PII bằng AES-256-GCM.'
-      });
+      }).catch(error => console.warn('[Email OTP] Registration audit failed:', error.code || 'UNKNOWN'));
 
       res.status(201).json({
         success: true,
-        message: 'Đăng ký tài khoản khán giả thành công.',
+        message: 'Tài khoản đã được tạo. Vui lòng xác minh email Firebase.',
         data: {
           userId,
           email: cleanEmail,
-          fullName: fullName.trim(),
-          role: assignedRole
+          fullName: displayName,
+          role: assignedRole,
+          emailVerified: false
         }
       });
     } catch (error) {
+      if (error.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ success: false, error: 'Email này đã được đăng ký trên hệ thống.' });
+      }
+      if (error.statusCode || error.code?.startsWith('auth/')) {
+        const status = error.statusCode || 401;
+        return res.status(status).json({
+          success: false,
+          errorCode: error.errorCode || null,
+          error: error.statusCode ? error.message : 'Firebase ID token không hợp lệ.'
+        });
+      }
       console.error('[Auth] Registration error:', error);
       res.status(500).json({ success: false, error: 'Internal server error.' });
     }
@@ -378,6 +344,14 @@ router.post(
       }
 
       const user = rows[0];
+
+      if (user.oauth_provider === 'FIREBASE_EMAIL_PENDING' || user.oauth_provider === 'FIREBASE_EMAIL') {
+        return res.status(409).json({
+          success: false,
+          errorCode: 'USE_FIREBASE_EMAIL',
+          error: 'Tài khoản này đăng nhập qua Firebase Email/Password.'
+        });
+      }
 
       // Kiểm tra trạng thái khóa quản trị (Admin/Organizer deactivated)
       if (user.is_active === 0 || user.is_active === false) {
@@ -528,418 +502,155 @@ router.post(
   }
 );
 
-/**
- * 2b. OAuth 2.0 Authorization Endpoint với PKCE S256 (RFC 6749 + RFC 7636)
- * GET /api/auth/oauth/authorize
- * Hiển thị trang Ủy quyền SSO / Google OAuth 2.0 trên trình duyệt / Chrome Custom Tabs
- * và redirect về Deep Link `secureticket://oauth2redirect?code=...&state=...`
- */
-router.get('/oauth/authorize', oauthRateLimiter, (req, res) => {
-  const {
-    response_type = 'code',
-    client_id = 'secureticket-android',
-    redirect_uri = 'secureticket://oauth2redirect',
-    scope = 'openid profile email',
-    state = '',
-    code_challenge = '',
-    code_challenge_method = 'S256',
-    login_hint = 'customer@secureticket.com'
-  } = req.query;
-
-  if (response_type !== 'code' || !code_challenge || code_challenge_method !== 'S256') {
-    return res.status(400).json({
-      success: false,
-      error: 'invalid_request',
-      error_description: 'OAuth 2.0 yêu cầu response_type=code và PKCE code_challenge_method=S256 (RFC 7636).'
-    });
-  }
-
-  res.setHeader(
-    'Content-Security-Policy',
-    "default-src 'self'; style-src 'unsafe-inline'; form-action 'self' secureticket:; frame-ancestors 'none'"
-  );
-  res.type('html').send(`<!DOCTYPE html>
-<html lang="vi">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OAuth 2.0 SSO · SecureTicket</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #f1f5f9; margin: 0; padding: 24px 16px; color: #0f172a; }
-    .card { max-width: 420px; margin: 20px auto; background: #fff; border-radius: 20px; padding: 24px; box-shadow: 0 12px 32px rgba(15,23,42,0.08); border: 1px solid #e2e8f0; }
-    .badge { display: inline-block; background: #eff6ff; color: #1d4ed8; font-weight: 700; font-size: 11px; padding: 4px 10px; border-radius: 99px; margin-bottom: 10px; }
-    h1 { font-size: 20px; margin: 0 0 6px; }
-    p { font-size: 13px; color: #475569; line-height: 1.5; margin: 0 0 16px; }
-    label { display: block; font-size: 12px; font-weight: 700; margin-bottom: 6px; color: #334155; }
-    input, select { width: 100%; box-sizing: border-box; padding: 11px 12px; border-radius: 12px; border: 1px solid #cbd5e1; font-size: 14px; margin-bottom: 14px; }
-    .meta { background: #f8fafc; border-radius: 12px; padding: 10px 12px; font-size: 11px; color: #475569; font-family: monospace; margin-bottom: 16px; word-break: break-all; }
-    button { width: 100%; background: #1d4ed8; color: #fff; font-weight: 700; font-size: 14px; border: none; border-radius: 12px; padding: 13px; cursor: pointer; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <span class="badge">OAuth 2.0 + PKCE (S256) · OpenID Connect</span>
-    <h1>Ủy quyền đăng nhập SecureTicket</h1>
-    <p>Ứng dụng <b>${escapeHtml(client_id)}</b> yêu cầu quyền truy cập định danh (<code>${escapeHtml(scope)}</code>).</p>
-    <form method="POST" action="/api/auth/oauth/authorize-approve">
-      <input type="hidden" name="client_id" value="${escapeHtml(client_id)}" />
-      <input type="hidden" name="redirect_uri" value="${escapeHtml(redirect_uri)}" />
-      <input type="hidden" name="scope" value="${escapeHtml(scope)}" />
-      <input type="hidden" name="state" value="${escapeHtml(state)}" />
-      <input type="hidden" name="code_challenge" value="${escapeHtml(code_challenge)}" />
-      <input type="hidden" name="code_challenge_method" value="${escapeHtml(code_challenge_method)}" />
-      <label>Tài khoản Google / SSO Email</label>
-      <input type="email" name="email" value="${escapeHtml(login_hint)}" required />
-      <label>Họ tên hiển thị (nếu tạo mới qua Google SSO)</label>
-      <input type="text" name="fullName" value="Khán giả Google OAuth" required />
-      <div class="meta">PKCE Challenge (S256): ${escapeHtml(String(code_challenge).slice(0, 26))}...<br/>State: ${escapeHtml(state || 'none')}</div>
-      <button type="submit">Cho phép &amp; Quay lại ứng dụng</button>
-    </form>
-  </div>
-</body>
-</html>`);
-});
-
-async function resolveOrCreateOAuthUser(rawEmail, rawName, provider = 'OAUTH2_GOOGLE', providerSub = null) {
-  const cleanEmail = String(rawEmail).trim().toLowerCase();
-  const [rows] = await pool.execute(
-    'SELECT id, email, full_name, phone, role, is_active, device_public_key, oauth_provider FROM users WHERE LOWER(email) = ?',
-    [cleanEmail]
-  );
-
-  if (rows.length > 0) {
-    const existing = rows[0];
-    if (existing.is_active === 0 || existing.is_active === false) {
-      const err = new Error('Tài khoản đã bị Quản trị viên tạm khóa.');
-      err.statusCode = 403;
-      throw err;
-    }
-    if (!existing.oauth_provider) {
-      await pool.execute(
-        'UPDATE users SET oauth_provider = ?, oauth_sub = ? WHERE id = ?',
-        [provider, providerSub || `sub_${existing.id.slice(0, 12)}`, existing.id]
-      );
-    }
-    return existing;
-  }
-
-  // Tự động khởi tạo tài khoản CUSTOMER mới cho người dùng đăng nhập qua OAuth 2.0 lần đầu
-  const userId = uuidv4();
-  const randomPwdHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 12);
-  const displayName = (rawName && String(rawName).trim()) || cleanEmail.split('@')[0];
-  const sub = providerSub || `oauth_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
-
-  await pool.execute(
-    `INSERT INTO users (id, email, password_hash, full_name, role, is_active, oauth_provider, oauth_sub)
-     VALUES (?, ?, ?, ?, 'CUSTOMER', 1, ?, ?)`,
-    [userId, cleanEmail, randomPwdHash, displayName, provider, sub]
-  );
-
-  await createUserNotification({
-    userId,
-    type: 'SECURITY',
-    title: 'Liên kết đăng nhập OAuth 2.0 thành công',
-    message: `Tài khoản ${cleanEmail} đã được xác thực qua giao thức OAuth 2.0 (${provider}).`
-  });
-
-  return {
-    id: userId,
-    email: cleanEmail,
-    full_name: displayName,
-    phone: null,
-    role: 'CUSTOMER',
-    is_active: 1,
-    device_public_key: null,
-    oauth_provider: provider
-  };
-}
-
-function issueAuthorizationCode({ userId, clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, state }) {
-  // Dọn dẹp code quá hạn
-  const now = Date.now();
-  for (const [k, v] of oauthCodeStore.entries()) {
-    if (now > v.expiresAt) oauthCodeStore.delete(k);
-  }
-  const code = 'st_oa2_' + crypto.randomBytes(24).toString('hex');
-  oauthCodeStore.set(code, {
-    userId,
-    clientId,
-    redirectUri,
-    codeChallenge,
-    codeChallengeMethod,
-    scope,
-    state,
-    expiresAt: now + OAUTH_CODE_TTL_MS,
-    consumed: false
-  });
-  return code;
-}
-
-/**
- * Xử lý submit từ trang Consent HTML OAuth 2.0 -> Redirect 302 về Android Deep Link
- */
-router.post('/oauth/authorize-approve', oauthRateLimiter, async (req, res) => {
-  const {
-    client_id = 'secureticket-android',
-    redirect_uri = 'secureticket://oauth2redirect',
-    scope = 'openid profile email',
-    state = '',
-    code_challenge = '',
-    code_challenge_method = 'S256',
-    email,
-    fullName
-  } = req.body || {};
-
-  if (!email || !code_challenge || code_challenge_method !== 'S256') {
-    return res.status(400).send('Thiếu tham số OAuth 2.0 PKCE bắt buộc.');
-  }
-
-  // Chỉ cho phép redirect về custom scheme của ứng dụng Android hoặc localhost
-  const allowedRedirects = ['secureticket://oauth2redirect', 'http://localhost:5000/oauth/callback'];
-  if (!allowedRedirects.some(prefix => String(redirect_uri).startsWith(prefix))) {
-    return res.status(400).send('redirect_uri không nằm trong danh sách tin cậy.');
-  }
-
+async function resolveOrCreateFirebaseUser(identity) {
+  const email = identity.email.trim().toLowerCase();
+  const provider = 'FIREBASE_GOOGLE';
+  const lockName = `firebase-google:${crypto.createHash('sha256').update(email).digest('hex').slice(0, 40)}`;
+  const connection = await pool.getConnection();
+  let locked = false;
   try {
-    const user = await resolveOrCreateOAuthUser(email, fullName, 'GOOGLE_OAUTH2_PKCE');
-    const code = issueAuthorizationCode({
-      userId: user.id,
-      clientId: client_id,
-      redirectUri: redirect_uri,
-      codeChallenge: code_challenge,
-      codeChallengeMethod: code_challenge_method,
-      scope,
-      state
-    });
+    const [lockRows] = await connection.execute('SELECT GET_LOCK(?, 5) AS acquired', [lockName]);
+    locked = lockRows[0]?.acquired === 1;
+    if (!locked) {
+      const error = new Error('Không thể xử lý đăng nhập Google lúc này. Vui lòng thử lại.');
+      error.statusCode = 503;
+      throw error;
+    }
 
-    const sep = redirect_uri.includes('?') ? '&' : '?';
-    const redirectTarget = `${redirect_uri}${sep}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
-    return res.redirect(302, redirectTarget);
-  } catch (err) {
-    return res.status(err.statusCode || 500).send(err.message || 'OAuth authorization error.');
-  }
-});
+    const [linked] = await connection.execute(
+      'SELECT id, email, full_name, phone, role, is_active, device_public_key, oauth_provider FROM users WHERE oauth_provider = ? AND oauth_sub = ?',
+      [provider, identity.uid]
+    );
+    if (linked.length > 0) {
+      if (linked[0].is_active === 0 || linked[0].is_active === false) {
+        const error = new Error('Tài khoản đã bị khóa.');
+        error.statusCode = 403;
+        throw error;
+      }
+      return linked[0];
+    }
 
-/**
- * Cấp Authorization Code qua JSON cho luồng Native OAuth 2.0 PKCE trên Android
- * POST /api/auth/oauth/authorize
- */
-router.post(
-  '/oauth/authorize',
-  oauthRateLimiter,
-  validateRequestSchema({
-    requiredFields: ['email', 'clientId', 'redirectUri', 'codeChallenge', 'codeChallengeMethod', 'state'],
-    allowedFields: ['email', 'fullName', 'provider', 'clientId', 'redirectUri', 'codeChallenge', 'codeChallengeMethod', 'scope', 'state']
-  }),
-  async (req, res) => {
-    const {
+    const [sameEmail] = await connection.execute('SELECT id FROM users WHERE LOWER(email) = ?', [email]);
+    if (sameEmail.length > 0) {
+      const error = new Error('Email đã có tài khoản. Hãy đăng nhập bằng phương thức đăng ký ban đầu.');
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const userId = uuidv4();
+    const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
+    const displayName = String(identity.name || '').trim().slice(0, 255) || email.split('@')[0];
+    await connection.execute(
+      `INSERT INTO users (id, email, password_hash, full_name, role, is_active, oauth_provider, oauth_sub)
+       VALUES (?, ?, ?, ?, 'CUSTOMER', 1, ?, ?)`,
+      [userId, email, passwordHash, displayName, provider, identity.uid]
+    );
+    return {
+      id: userId,
       email,
-      fullName,
-      provider = 'GOOGLE_OAUTH2_PKCE',
-      clientId,
-      redirectUri,
-      codeChallenge,
-      codeChallengeMethod,
-      scope = 'openid profile email',
-      state
-    } = req.body;
-
-    if (codeChallengeMethod !== 'S256' || String(codeChallenge).length < 43) {
-      return res.status(400).json({
-        success: false,
-        error: 'PKCE code_challenge_method phải là S256 với độ dài chuẩn Base64URL SHA-256.'
-      });
-    }
-
+      full_name: displayName,
+      phone: null,
+      role: 'CUSTOMER',
+      is_active: 1,
+      device_public_key: null,
+      oauth_provider: provider
+    };
+  } finally {
     try {
-      const user = await resolveOrCreateOAuthUser(email, fullName, provider);
-      const code = issueAuthorizationCode({
-        userId: user.id,
-        clientId,
-        redirectUri,
-        codeChallenge,
-        codeChallengeMethod,
-        scope,
-        state
-      });
-
-      res.json({
-        success: true,
-        data: {
-          authorizationCode: code,
-          state,
-          expiresInSeconds: 120
-        }
-      });
-    } catch (err) {
-      res.status(err.statusCode || 500).json({
-        success: false,
-        error: err.message || 'Internal server error.'
-      });
+      if (locked) await connection.execute('SELECT RELEASE_LOCK(?)', [lockName]);
+      connection.release();
+    } catch (_) {
+      connection.destroy();
     }
   }
-);
+}
+
+async function resolveFirebaseEmailUser(identity) {
+  const email = identity.email.trim().toLowerCase();
+  const [rows] = await pool.execute(
+    `SELECT id, email, full_name, phone, role, is_active, device_public_key, oauth_provider
+     FROM users WHERE oauth_sub = ? AND LOWER(email) = ?
+       AND oauth_provider IN ('FIREBASE_EMAIL_PENDING', 'FIREBASE_EMAIL')`,
+    [identity.uid, email]
+  );
+  if (rows.length === 0) {
+    const error = new Error('Chưa hoàn tất đăng ký tài khoản. Vui lòng đăng ký lại và giải CAPTCHA.');
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const user = rows[0];
+  if (user.oauth_provider === 'FIREBASE_EMAIL_PENDING') {
+    await pool.execute(
+      `UPDATE users SET oauth_provider = 'FIREBASE_EMAIL', is_active = 1
+       WHERE id = ? AND oauth_provider = 'FIREBASE_EMAIL_PENDING' AND is_active = 0`,
+      [user.id]
+    );
+    user.is_active = 1;
+  }
+  if (!user.is_active) {
+    const error = new Error('Tài khoản đã bị khóa.');
+    error.statusCode = 403;
+    throw error;
+  }
+  return user;
+}
 
 /**
- * 2c. OAuth 2.0 Token Exchange Endpoint (Đổi Authorization Code + PKCE code_verifier hoặc Google ID Token lấy JWT)
- * POST /api/auth/oauth/token
+ * Đổi Firebase ID token của Google hoặc Email/Password đã xác minh thành JWT của API.
  */
 router.post('/oauth/token', oauthRateLimiter, async (req, res) => {
-  const {
-    grantType = req.body?.grant_type || 'authorization_code',
-    code,
-    codeVerifier = req.body?.code_verifier,
-    clientId = req.body?.client_id || 'secureticket-android',
-    redirectUri = req.body?.redirect_uri || 'secureticket://oauth2redirect',
-    googleIdToken = req.body?.id_token
-  } = req.body || {};
-  const { ip, userAgent } = getClientInfo(req);
+  const { grantType, googleIdToken, firebaseIdToken } = req.body || {};
+  const idToken = grantType === 'firebase_google' ? googleIdToken : firebaseIdToken;
+  if (!['firebase_google', 'firebase_email'].includes(grantType) ||
+      typeof idToken !== 'string' || idToken.length < 100 || idToken.length > 8192) {
+    return res.status(400).json({ success: false, error: 'Firebase ID token không hợp lệ.' });
+  }
 
   try {
-    let user = null;
-    let authMethod = 'oauth2_pkce';
-
-    if (grantType === 'google_id_token' || googleIdToken) {
-      if (!googleIdToken) {
-        return res.status(400).json({ success: false, error: 'Missing Google id_token.' });
-      }
-      const tokenInfo = await verifyGoogleIdTokenRemote(googleIdToken);
-      const configuredClientId = process.env.GOOGLE_CLIENT_ID;
-      if (configuredClientId && tokenInfo.aud !== configuredClientId) {
-        return res.status(401).json({ success: false, error: 'Google ID Token audience mismatch.' });
-      }
-      user = await resolveOrCreateOAuthUser(tokenInfo.email, tokenInfo.name, 'GOOGLE_OIDC', tokenInfo.sub);
-      authMethod = 'google_oidc';
-    } else if (grantType === 'authorization_code') {
-      if (!code || !codeVerifier) {
-        return res.status(400).json({
-          success: false,
-          error: 'invalid_request: Bắt buộc truyền authorization code và PKCE code_verifier.'
-        });
-      }
-
-      const record = oauthCodeStore.get(String(code));
-      if (!record) {
-        return res.status(400).json({
-          success: false,
-          error: 'invalid_grant: Authorization code không hợp lệ hoặc không tồn tại.'
-        });
-      }
-
-      // Single-use Authorization Code (RFC 6749 Section 4.1.2): Nếu dùng lại code đã đổi -> thu hồi toàn bộ token!
-      if (record.consumed) {
-        oauthCodeStore.delete(String(code));
-        await revokeAllTokensForUser(record.userId);
-        await logSecurityEvent({
-          userId: record.userId,
-          action: 'OAUTH2_AUTH_CODE_REUSE_DETECTED',
-          severity: 'CRITICAL',
-          ipAddress: ip,
-          userAgent,
-          details: { clientId }
-        });
-        return res.status(400).json({
-          success: false,
-          error: 'invalid_grant: Phát hiện dùng lại Authorization Code! Đã thu hồi phiên.'
-        });
-      }
-
-      record.consumed = true;
-      oauthCodeStore.delete(String(code));
-
-      if (Date.now() > record.expiresAt) {
-        return res.status(400).json({ success: false, error: 'invalid_grant: Authorization code đã hết hạn (120s).' });
-      }
-
-      if (record.clientId !== clientId || record.redirectUri !== redirectUri) {
-        return res.status(400).json({ success: false, error: 'invalid_grant: client_id hoặc redirect_uri không khớp.' });
-      }
-
-      // Xác minh PKCE S256: BASE64URL(SHA256(code_verifier)) === code_challenge
-      const computedChallenge = computePkceS256Challenge(codeVerifier);
-      const a = Buffer.from(computedChallenge, 'utf8');
-      const b = Buffer.from(String(record.codeChallenge), 'utf8');
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-        await logSecurityEvent({
-          userId: record.userId,
-          action: 'OAUTH2_PKCE_VERIFICATION_FAILED',
-          severity: 'CRITICAL',
-          ipAddress: ip,
-          userAgent,
-          details: { clientId }
-        });
-        return res.status(401).json({
-          success: false,
-          error: 'invalid_grant: Xác minh PKCE S256 code_verifier thất bại (Chặn đánh chặn Authorization Code)!'
-        });
-      }
-
-      const [userRows] = await pool.execute(
-        'SELECT id, email, full_name, phone, role, is_active, device_public_key, oauth_provider FROM users WHERE id = ?',
-        [record.userId]
-      );
-      if (userRows.length === 0 || userRows[0].is_active === 0) {
-        return res.status(403).json({ success: false, error: 'Tài khoản không khả dụng hoặc đã bị khóa.' });
-      }
-      user = userRows[0];
-    } else {
-      return res.status(400).json({ success: false, error: `Unsupported grant_type '${grantType}'.` });
-    }
-
-    const { accessToken, refreshToken } = issueTokenPair(user, { amr: [authMethod] });
-    const idToken = jwt.sign(
-      {
-        iss: 'https://api.secureticket.vn',
-        sub: user.id,
-        aud: clientId,
-        email: user.email,
-        name: user.full_name,
-        role: user.role,
-        amr: [authMethod]
-      },
-      process.env.JWT_SECRET,
-      { expiresIn: '15m' }
-    );
-
-    const refreshExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    await saveRefreshTokenRecord(user.id, refreshToken, refreshExpiresAt);
-
+    const identity = grantType === 'firebase_google'
+      ? await verifyFirebaseGoogleToken(idToken)
+      : await verifyFirebaseEmailToken(idToken, true);
+    const user = grantType === 'firebase_google'
+      ? await resolveOrCreateFirebaseUser(identity)
+      : await resolveFirebaseEmailUser(identity);
+    const { accessToken, refreshToken } = issueTokenPair(user, { amr: [grantType] });
+    await saveRefreshTokenRecord(user.id, refreshToken, new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
+    const { ip, userAgent } = getClientInfo(req);
     await logSecurityEvent({
       userId: user.id,
-      action: 'OAUTH2_LOGIN_SUCCESS',
+      action: grantType === 'firebase_google' ? 'FIREBASE_GOOGLE_LOGIN_SUCCESS' : 'FIREBASE_EMAIL_LOGIN_SUCCESS',
       severity: 'INFO',
       ipAddress: ip,
       userAgent,
-      details: { email: user.email, role: user.role, grantType, authMethod }
+      details: { role: user.role }
     });
-
-    const decryptedPhone = decryptCustomerPII(user.phone) || '0988.765.432';
-
     return res.json({
       success: true,
-      message: 'Xác thực OAuth 2.0 + PKCE thành công.',
       data: {
         accessToken,
         refreshToken,
-        idToken,
         tokenType: 'Bearer',
         expiresIn: 900,
         user: {
           id: user.id,
           email: user.email,
           fullName: user.full_name,
-          phone: decryptedPhone,
+          phone: decryptCustomerPII(user.phone) || null,
           role: user.role,
           isDeviceBound: !!user.device_public_key,
-          oauthProvider: user.oauth_provider || 'GOOGLE_OAUTH2_PKCE'
+          oauthProvider: user.oauth_provider
         }
       }
     });
-  } catch (err) {
-    console.error('[Auth OAuth Token] Error:', err);
-    return res.status(err.statusCode || 401).json({
+  } catch (error) {
+    const status = error.statusCode || (error.code?.startsWith('auth/') ? 401 : 500);
+    if (status === 500) console.error('[Firebase Auth] Login error:', error);
+    return res.status(status).json({
       success: false,
-      error: err.message || 'Xác thực OAuth 2.0 thất bại.'
+      errorCode: error.errorCode || null,
+      error: status === 401 ? 'Firebase ID token không hợp lệ hoặc đã hết hạn.' :
+        status === 500 ? 'Không thể xác thực Firebase lúc này.' : error.message
     });
   }
 });
@@ -1208,9 +919,16 @@ router.post(
     }
 
     try {
-      const [rows] = await pool.execute('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
+      const [rows] = await pool.execute('SELECT password_hash, oauth_provider FROM users WHERE id = ?', [req.user.id]);
       if (rows.length === 0) {
         return res.status(404).json({ success: false, error: 'User not found.' });
+      }
+      if (rows[0].oauth_provider === 'FIREBASE_EMAIL') {
+        return res.status(409).json({
+          success: false,
+          errorCode: 'USE_FIREBASE_PASSWORD_RESET',
+          error: 'Mật khẩu tài khoản này do Firebase quản lý. Hãy dùng chức năng đặt lại mật khẩu qua email.'
+        });
       }
       const match = await bcrypt.compare(currentPassword, rows[0].password_hash);
       if (!match) {
@@ -1399,11 +1117,15 @@ router.put(
     }
 
     try {
-      const [rows] = await pool.execute('SELECT id, email, full_name, role FROM users WHERE id = ?', [id]);
+      const [rows] = await pool.execute('SELECT id, email, full_name, role, oauth_provider FROM users WHERE id = ?', [id]);
       if (rows.length === 0) {
         return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản.' });
       }
       const target = rows[0];
+
+      if (target.oauth_provider === 'FIREBASE_EMAIL_PENDING') {
+        return res.status(409).json({ success: false, error: 'Tài khoản đang chờ xác minh email, chưa thể đổi trạng thái.' });
+      }
 
       if (target.role === 'ADMIN') {
         return res.status(403).json({ success: false, error: 'Không được phép tác động tài khoản Root ADMIN.' });

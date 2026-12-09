@@ -63,11 +63,17 @@ data class LogoutRequest(
 
 data class RegisterRequest(
     @SerializedName("email") val email: String,
-    @SerializedName("password") val password: String,
+    @SerializedName("firebaseIdToken") val firebaseIdToken: String,
     @SerializedName("fullName") val fullName: String,
     @SerializedName("phone") val phone: String? = null,
     @SerializedName("captchaId") val captchaId: String,
     @SerializedName("captchaAnswer") val captchaAnswer: String
+)
+
+data class RegisterData(
+    @SerializedName("userId") val userId: String,
+    @SerializedName("email") val email: String,
+    @SerializedName("emailVerified") val emailVerified: Boolean
 )
 
 data class CaptchaChallengeData(
@@ -77,30 +83,10 @@ data class CaptchaChallengeData(
     @SerializedName("expiresInSeconds") val expiresInSeconds: Int = 120
 )
 
-data class OAuthAuthorizeRequest(
-    @SerializedName("email") val email: String,
-    @SerializedName("fullName") val fullName: String? = null,
-    @SerializedName("provider") val provider: String = "GOOGLE_OAUTH2_PKCE",
-    @SerializedName("clientId") val clientId: String,
-    @SerializedName("redirectUri") val redirectUri: String,
-    @SerializedName("codeChallenge") val codeChallenge: String,
-    @SerializedName("codeChallengeMethod") val codeChallengeMethod: String = "S256",
-    @SerializedName("state") val state: String
-)
-
-data class OAuthAuthorizeData(
-    @SerializedName("authorizationCode") val authorizationCode: String,
-    @SerializedName("state") val state: String,
-    @SerializedName("expiresInSeconds") val expiresInSeconds: Int = 120
-)
-
 data class OAuthTokenRequest(
-    @SerializedName("grantType") val grantType: String = "authorization_code",
-    @SerializedName("code") val code: String? = null,
-    @SerializedName("codeVerifier") val codeVerifier: String? = null,
-    @SerializedName("clientId") val clientId: String = "secureticket-android",
-    @SerializedName("redirectUri") val redirectUri: String = "secureticket://oauth2redirect",
-    @SerializedName("googleIdToken") val googleIdToken: String? = null
+    @SerializedName("grantType") val grantType: String = "firebase_google",
+    @SerializedName("googleIdToken") val googleIdToken: String? = null,
+    @SerializedName("firebaseIdToken") val firebaseIdToken: String? = null
 )
 
 data class UpdateProfileRequest(

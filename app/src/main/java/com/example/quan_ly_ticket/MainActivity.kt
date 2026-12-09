@@ -1,7 +1,6 @@
 package com.example.quan_ly_ticket
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -36,18 +35,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.quan_ly_ticket.data.api.ApiClient
-import com.example.quan_ly_ticket.data.local.EncryptedTicketVault
 import com.example.quan_ly_ticket.data.local.SecurePreferences
-import com.example.quan_ly_ticket.data.model.BindDeviceRequest
 import com.example.quan_ly_ticket.data.model.CreateOrderData
 import com.example.quan_ly_ticket.data.model.Event
-import com.example.quan_ly_ticket.data.model.LoginRequest
 import com.example.quan_ly_ticket.data.model.LogoutRequest
-import com.example.quan_ly_ticket.data.model.OAuthTokenRequest
 import com.example.quan_ly_ticket.data.model.Ticket
-import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.security.NotificationHelper
-import com.example.quan_ly_ticket.security.OAuthPkceHelper
 import com.example.quan_ly_ticket.security.SecurityCheck
 import com.example.quan_ly_ticket.security.SecurityDebugLog
 import com.example.quan_ly_ticket.service.SecureTicketHceService
@@ -74,19 +67,10 @@ enum class Screen {
 class MainActivity : FragmentActivity() {
 
     private lateinit var securePrefs: SecurePreferences
-    private var pendingOAuthCallbackUri by mutableStateOf<android.net.Uri?>(null)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        intent.data?.takeIf { it.scheme == "secureticket" && it.host == "oauth2redirect" }?.let { uri ->
-            pendingOAuthCallbackUri = uri
-        }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,10 +89,6 @@ class MainActivity : FragmentActivity() {
         }
 
         NotificationHelper.ensureChannel(this)
-        intent?.data?.takeIf { it.scheme == "secureticket" && it.host == "oauth2redirect" }?.let { uri ->
-            pendingOAuthCallbackUri = uri
-        }
-
         securePrefs = SecurePreferences(this)
         val securityStatus = SecurityCheck.checkDeviceSecurity(this)
 
@@ -149,85 +129,10 @@ class MainActivity : FragmentActivity() {
                     }
                     val deviceModelLabel = remember { "${Build.MANUFACTURER} ${Build.MODEL}".trim() }
 
-                    // Xử lý OAuth 2.0 + PKCE Redirect Callback từ trình duyệt (secureticket://oauth2redirect?code=...&state=...)
-                    LaunchedEffect(pendingOAuthCallbackUri) {
-                        val uri = pendingOAuthCallbackUri ?: return@LaunchedEffect
-                        pendingOAuthCallbackUri = null
-                        val code = uri.getQueryParameter("code")
-                        val returnedState = uri.getQueryParameter("state")
-                        val consumed = OAuthPkceHelper.consumeCallback(code, returnedState)
-                        if (consumed == null) {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Từ chối OAuth 2.0 Callback: Mã state không khớp hoặc phiên PKCE đã hết hạn!",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            return@LaunchedEffect
-                        }
-                        val (authCode, codeVerifier) = consumed
-                        try {
-                            val api = ApiClient.getService(this@MainActivity)
-                            val tokenRes = api.exchangeOAuthToken(
-                                OAuthTokenRequest(
-                                    grantType = "authorization_code",
-                                    code = authCode,
-                                    codeVerifier = codeVerifier,
-                                    clientId = OAuthPkceHelper.CLIENT_ID,
-                                    redirectUri = OAuthPkceHelper.REDIRECT_URI
-                                )
-                            )
-                            val loginData = tokenRes.body()?.data
-                            if (tokenRes.isSuccessful && tokenRes.body()?.success == true && loginData != null) {
-                                val ticketVault = EncryptedTicketVault(this@MainActivity)
-                                withContext(Dispatchers.IO) {
-                                    securePrefs.saveAuthTokens(
-                                        accessToken = loginData.accessToken,
-                                        refreshToken = loginData.refreshToken,
-                                        expiresInSeconds = loginData.expiresIn
-                                    )
-                                    securePrefs.saveUser(
-                                        id = loginData.user.id,
-                                        email = loginData.user.email,
-                                        fullName = loginData.user.fullName,
-                                        role = loginData.user.role,
-                                        phone = loginData.user.phone ?: "0988.765.432"
-                                    )
-                                    ticketVault.saveCustomerPiiEncrypted(
-                                        EncryptedTicketVault.CustomerPiiRecord(
-                                            userId = loginData.user.id,
-                                            fullName = loginData.user.fullName,
-                                            email = loginData.user.email,
-                                            phone = loginData.user.phone ?: "0988.765.432",
-                                            identityNumberMasked = "079204***889"
-                                        )
-                                    )
-                                    try {
-                                        val pubKeyBase64 = KeystoreManager.getDevicePublicKeyBase64()
-                                        api.bindDevice(BindDeviceRequest(pubKeyBase64))
-                                    } catch (_: Exception) {}
-                                }
-                                sessionEpoch += 1
-                                currentScreen = homeScreenForRole(loginData.user.role)
-                                labSyncBannerText = "Đăng nhập OAuth 2.0 + PKCE (S256) thành công: ${loginData.user.email}"
-                                coroutineScope.launch { delay(3800L); labSyncBannerText = null }
-                            } else {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    tokenRes.body()?.error ?: "Đổi mã OAuth 2.0 thất bại",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        } catch (e: Exception) {
-                            if (e is kotlinx.coroutines.CancellationException) throw e
-                            Toast.makeText(this@MainActivity, "Lỗi OAuth 2.0: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }
-
                     // Cầu nối đồng bộ thời gian thực với Web Security Lab (/lab):
-                    // Khi bấm chọn tài khoản Role hoặc lệnh điều khiển trên Web Lab, App Android tự động đổi tài khoản & chuyển màn hình ngay!
+                    // Đồng bộ các lệnh điều hướng và đăng xuất từ Web Lab.
                     LaunchedEffect(Unit) {
                         var lastHandledSeq = -1
-                        val ticketVault = EncryptedTicketVault(this@MainActivity)
                         while (isActive) {
                             try {
                                 val api = ApiClient.getService(this@MainActivity)
@@ -249,56 +154,6 @@ class MainActivity : FragmentActivity() {
                                     if (syncData.seq > lastHandledSeq) {
                                         lastHandledSeq = syncData.seq
                                         when (syncData.action) {
-                                            "SWITCH_ROLE" -> {
-                                                if (syncData.targetEmail.isNotBlank()) {
-                                                    val loginRes = api.login(LoginRequest(syncData.targetEmail, "SecureTicket@2026"))
-                                                    val loginData = loginRes.body()?.data
-                                                    if (loginRes.isSuccessful && loginData != null) {
-                                                        withContext(Dispatchers.IO) {
-                                                            SecureTicketHceService.activeTicketId = null
-                                                            securePrefs.saveAuthTokens(
-                                                                accessToken = loginData.accessToken,
-                                                                refreshToken = loginData.refreshToken,
-                                                                expiresInSeconds = loginData.expiresIn
-                                                            )
-                                                            securePrefs.saveUser(
-                                                                id = loginData.user.id,
-                                                                email = loginData.user.email,
-                                                                fullName = loginData.user.fullName,
-                                                                role = loginData.user.role,
-                                                                phone = loginData.user.phone ?: "0988.765.432"
-                                                            )
-                                                            ticketVault.saveCustomerPiiEncrypted(
-                                                                EncryptedTicketVault.CustomerPiiRecord(
-                                                                    userId = loginData.user.id,
-                                                                    fullName = loginData.user.fullName,
-                                                                    email = loginData.user.email,
-                                                                    phone = loginData.user.phone ?: "0988.765.432",
-                                                                    identityNumberMasked = "079204***889"
-                                                                )
-                                                            )
-                                                            try {
-                                                                val pubKeyBase64 = KeystoreManager.getDevicePublicKeyBase64()
-                                                                api.bindDevice(BindDeviceRequest(pubKeyBase64))
-                                                            } catch (_: Exception) {}
-                                                        }
-                                                        selectedEvent = null
-                                                        selectedTicket = null
-                                                        activeOrder = null
-                                                        homeTab = NavigationTab.HOME
-                                                        sessionEpoch += 1
-                                                        currentScreen = homeScreenForRole(loginData.user.role)
-                                                        SecurityDebugLog.action(
-                                                            loginData.user.role, "lab_role_switch", "applied"
-                                                        )
-                                                        labSyncBannerText = "Đồng bộ từ Web Lab: [${loginData.user.role}] ${loginData.user.fullName}"
-                                                        coroutineScope.launch {
-                                                            delay(3800L)
-                                                            labSyncBannerText = null
-                                                        }
-                                                    }
-                                                }
-                                            }
                                             "OPEN_SCANNER_QR" -> {
                                                 SecurityDebugLog.action(
                                                     securePrefs.getUserRole(), "lab_open_qr_scanner", "applied"

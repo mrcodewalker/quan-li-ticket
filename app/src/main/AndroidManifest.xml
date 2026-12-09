@@ -35,15 +35,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- OAuth 2.0 + PKCE Authorization Code Redirect URI (RFC 8252 Native Apps) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="secureticket"
-                    android:host="oauth2redirect" />
-            </intent-filter>
         </activity>
 
         <!-- Host Card Emulation (HCE) NFC Service -->
