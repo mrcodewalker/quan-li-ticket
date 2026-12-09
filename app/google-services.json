@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "152444236287",
+    "project_id": "quan-li-ticket",
+    "storage_bucket": "quan-li-ticket.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:152444236287:android:3a94079d212218f606b7ca",
+        "android_client_info": {
+          "package_name": "com.example.quan_ly_ticket"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "152444236287-390ujf788evpvotafa4ork6p9sa75dk2.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.quan_ly_ticket",
+            "certificate_hash": "ce9e6f3c4dbd7e08c51d7069744f96b5bfef50a9"
+          }
+        },
+        {
+          "client_id": "152444236287-gsme0cplp16l7dsch35bifdhrtljc3lg.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD4R_5K2ModBOvXKk8vec_qBx1H93ZMrEw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "152444236287-gsme0cplp16l7dsch35bifdhrtljc3lg.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
