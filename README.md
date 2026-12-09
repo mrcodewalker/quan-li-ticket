@@ -1,6 +1,6 @@
 # SecureTicket
 
-SecureTicket là ứng dụng Android đặt, quản lý và soát vé sự kiện, được xây dựng cho môn **An toàn và Bảo mật Phần mềm**. Khách hàng chọn ghế, thanh toán VietQR, xem và chuyển nhượng vé. Nhân viên soát vé quét QR tại cổng. Ban tổ chức quản lý sự kiện, thu hồi vé và xem nhật ký.
+SecureTicket là ứng dụng Android đặt, quản lý và soát vé sự kiện, được xây dựng cho môn **An toàn và Bảo mật Phần mềm**. Khách hàng chọn ghế, thanh toán VietQR, xem và chuyển nhượng vé. Nhân viên soát vé quét QR tại cổng. Ban tổ chức quản lý sự kiện, kiểm soát và thu hồi vé; Admin có thêm màn hình đối soát và nhật ký bảo mật.
 
 ## Cấu trúc ứng dụng
 
@@ -78,3 +78,5 @@ Trong màn hình đặt vé của Khách hàng, mô hình **Sân khấu 360°** 
 Sơ đồ mặc định có 416 ghế đánh số. Khu Standard vòng ngoài có 120 ghế và Platinum có 96 ghế. Số vé có thể đặt còn phụ thuộc vào lượng vé mở bán của từng sự kiện.
 
 Trong Ví vé, mục **Sắp tới** hiển thị vé **Hợp lệ**. Mục **Lịch sử** hiển thị vé **Đã dùng**, **Hết hạn** hoặc **Đã thu hồi**. Vé chưa dùng hết hạn khi sự kiện kết thúc. Màn hình Chi tiết vé chỉ hiện mã QR sau khi xác nhận với máy chủ rằng vé còn hợp lệ. Chi tiết vé hiển thị thông tin vé, sự kiện và các lần chuyển nhượng nếu có. Với vé hợp lệ, khách có thể đưa mã QR cho nhân viên soát vé.
+
+Trang **Sự kiện** của Organizer hiển thị tổng doanh thu từ đơn đã thanh toán và biểu đồ doanh thu theo ngày trong 7 ngày gần đây. Chạm thẻ tổng doanh thu để xem doanh thu và số đơn đã thanh toán của từng sự kiện, kể cả sự kiện chưa có doanh thu. Chạm cột biểu đồ để xem số tiền, số giao dịch của ngày đó hoặc mở danh sách chi tiết. Số liệu và sự kiện được giới hạn theo tài khoản Organizer đang đăng nhập; Admin xem số liệu toàn hệ thống. [API dashboard](backend/src/routes/eventRoutes.js) · [Biểu đồ Android](app/src/main/java/com/example/quan_ly_ticket/ui/screens/OrganizerRevenueChart.kt).

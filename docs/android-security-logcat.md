@@ -13,7 +13,7 @@ Thêm `message:role=STAFF` (hoặc `CUSTOMER`, `ORGANIZER`, `ADMIN`) để xem m
 | Mọi vai trò | Đăng nhập, đăng xuất, đăng ký khóa thiết bị, làm mới token, xóa phiên và xác thực sinh trắc học khi được gọi. |
 | Customer | Vào phòng chờ, tạo đơn, kiểm tra chữ ký khi giữ ghế, xác nhận thanh toán, khóa/mở QR, trình vé qua NFC, xác nhận check-in, xác minh người nhận và chuyển vé. |
 | Staff | Quyền camera, xác minh vé QR/NFC, kết quả tại cổng và xem nhật ký soát vé. |
-| Organizer | Xác minh QR theo quyền của tài khoản, xem dashboard và nhật ký kiểm toán, tạo sự kiện, cập nhật trạng thái sự kiện và thu hồi vé. |
+| Organizer | Xác minh QR theo quyền của tài khoản, xem dashboard và kiểm soát vé, tạo sự kiện, cập nhật trạng thái sự kiện và thu hồi vé. |
 | Admin | Các thao tác quản trị và xác minh QR/NFC theo quyền của tài khoản. |
 
 Ví dụ khi máy chủ từ chối chữ ký lúc giữ ghế:
