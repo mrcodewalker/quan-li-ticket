@@ -136,9 +136,26 @@ function decodeJwtPayload(token) {
   }
 }
 
+function generateClientNonceHex() {
+  const bytes = new Uint8Array(16);
+  if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function apiFetch(path, options = {}, tokenOverride = null) {
   const t0 = performance.now();
-  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  const nonce = generateClientNonceHex();
+  const ts = String(Math.floor(Date.now() / 1000));
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Request-Nonce': nonce,
+    'X-Request-Timestamp': ts,
+    ...(options.headers || {})
+  };
   const tok = tokenOverride !== null ? tokenOverride : state.accessToken;
   if (tok) headers.Authorization = `Bearer ${tok}`;
 
@@ -151,7 +168,7 @@ async function apiFetch(path, options = {}, tokenOverride = null) {
   } catch {
     data = { raw: text };
   }
-  return { status: res.status, data, headers: res.headers, latencyMs };
+  return { status: res.status, data, headers: res.headers, latencyMs, requestNonce: nonce };
 }
 
 // ==================== 3D ARENA & X-RAY PIPELINE BRIDGE ====================

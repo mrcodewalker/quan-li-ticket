@@ -11,6 +11,7 @@ import okhttp3.Response
 import okhttp3.Route
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -61,6 +62,16 @@ class TokenAuthenticator(
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .addInterceptor(ApiInspector.interceptor(context))
+                .addInterceptor { chain ->
+                    val nonce = UUID.randomUUID().toString().replace("-", "")
+                    val ts = (System.currentTimeMillis() / 1000L).toString()
+                    val req = chain.request().newBuilder()
+                        .header("X-Client-Platform", "Android-Native")
+                        .header("X-Request-Timestamp", ts)
+                        .header("X-Request-Nonce", nonce)
+                        .build()
+                    chain.proceed(req)
+                }
             ApiClient.applyTlsPinning(refreshClientBuilder, context.applicationContext, currentBaseUrl)
             val refreshClient = refreshClientBuilder.build()
 
@@ -85,6 +96,8 @@ class TokenAuthenticator(
 
                 response.request.newBuilder()
                     .header("Authorization", "Bearer ${newTokens.accessToken}")
+                    .header("X-Request-Nonce", UUID.randomUUID().toString().replace("-", ""))
+                    .header("X-Request-Timestamp", (System.currentTimeMillis() / 1000L).toString())
                     .build()
             } else {
                 SecurityDebugLog.action(

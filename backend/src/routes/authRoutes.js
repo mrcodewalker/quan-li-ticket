@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import { pool } from '../config/db.js';
 import { authenticateToken, authorizeRoles, getClientInfo } from '../middlewares/authMiddleware.js';
-import { createRateLimiter, validateRequestSchema } from '../middlewares/securityMiddleware.js';
+import { createRateLimiter, validateRequestSchema, requireAuthNonce } from '../middlewares/securityMiddleware.js';
 import { encryptCustomerPII, decryptCustomerPII } from '../services/cryptoService.js';
 import { logSecurityEvent } from '../services/auditService.js';
 import {
@@ -141,7 +141,8 @@ function issueTokenPair(user, extraClaims = {}) {
     email: user.email,
     role: user.role,
     amr: extraClaims.amr || ['pwd'],
-    jti: uuidv4()
+    jti: uuidv4(),
+    ...(extraClaims.authNonce ? { nonce: extraClaims.authNonce } : {})
   };
 
   const accessToken = jwt.sign(tokenPayload, process.env.JWT_SECRET, {
@@ -183,9 +184,10 @@ router.get('/captcha', captchaRateLimiter, (req, res) => {
 router.post(
   '/register',
   registerRateLimiter,
+  requireAuthNonce,
   validateRequestSchema({
     requiredFields: ['email', 'fullName', 'captchaId', 'captchaAnswer', 'firebaseIdToken'],
-    allowedFields: ['email', 'fullName', 'phone', 'role', 'captchaId', 'captchaAnswer', 'firebaseIdToken']
+    allowedFields: ['email', 'fullName', 'phone', 'role', 'captchaId', 'captchaAnswer', 'firebaseIdToken', 'nonce', 'clientNonce', 'timestamp']
   }),
   async (req, res) => {
     const { email, fullName, phone, role, captchaId, captchaAnswer, firebaseIdToken } = req.body;
@@ -315,9 +317,10 @@ router.post(
 router.post(
   '/login',
   loginRateLimiter,
+  requireAuthNonce,
   validateRequestSchema({
     requiredFields: ['email', 'password'],
-    allowedFields: ['email', 'password', 'captchaId', 'captchaAnswer']
+    allowedFields: ['email', 'password', 'captchaId', 'captchaAnswer', 'nonce', 'clientNonce', 'timestamp']
   }),
   async (req, res) => {
     const { email, password, captchaId, captchaAnswer } = req.body;
@@ -462,7 +465,7 @@ router.post(
         [user.id]
       );
 
-      const { accessToken, refreshToken } = issueTokenPair(user);
+      const { accessToken, refreshToken } = issueTokenPair(user, { authNonce: req.authNonce });
       const refreshExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
       await saveRefreshTokenRecord(user.id, refreshToken, refreshExpiresAt);
 
@@ -472,7 +475,7 @@ router.post(
         severity: 'INFO',
         ipAddress: ip,
         userAgent,
-        details: { email: user.email, role: user.role }
+        details: { email: user.email, role: user.role, authNonce: req.authNonce?.slice(0, 12) }
       });
 
       const decryptedPhone = decryptCustomerPII(user.phone) || '0988.765.432';
@@ -484,6 +487,7 @@ router.post(
           accessToken,
           refreshToken,
           expiresIn: 900,
+          authNonce: req.authNonce,
           user: {
             id: user.id,
             email: user.email,
@@ -599,7 +603,7 @@ async function resolveFirebaseEmailUser(identity) {
 /**
  * Đổi Firebase ID token của Google hoặc Email/Password đã xác minh thành JWT của API.
  */
-router.post('/oauth/token', oauthRateLimiter, async (req, res) => {
+router.post('/oauth/token', oauthRateLimiter, requireAuthNonce, async (req, res) => {
   const { grantType, googleIdToken, firebaseIdToken } = req.body || {};
   const idToken = grantType === 'firebase_google' ? googleIdToken : firebaseIdToken;
   if (!['firebase_google', 'firebase_email'].includes(grantType) ||
@@ -614,7 +618,7 @@ router.post('/oauth/token', oauthRateLimiter, async (req, res) => {
     const user = grantType === 'firebase_google'
       ? await resolveOrCreateFirebaseUser(identity)
       : await resolveFirebaseEmailUser(identity);
-    const { accessToken, refreshToken } = issueTokenPair(user, { amr: [grantType] });
+    const { accessToken, refreshToken } = issueTokenPair(user, { amr: [grantType], authNonce: req.authNonce });
     await saveRefreshTokenRecord(user.id, refreshToken, new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
     const { ip, userAgent } = getClientInfo(req);
     await logSecurityEvent({
@@ -660,9 +664,10 @@ router.post('/oauth/token', oauthRateLimiter, async (req, res) => {
  */
 router.post(
   '/refresh',
+  requireAuthNonce,
   validateRequestSchema({
     requiredFields: ['refreshToken'],
-    allowedFields: ['refreshToken']
+    allowedFields: ['refreshToken', 'nonce', 'clientNonce', 'timestamp']
   }),
   async (req, res) => {
     const { refreshToken } = req.body;
@@ -727,7 +732,7 @@ router.post(
       });
     }
 
-    const { accessToken: newAccessToken, refreshToken: newRefreshToken } = issueTokenPair(decoded);
+    const { accessToken: newAccessToken, refreshToken: newRefreshToken } = issueTokenPair(decoded, { authNonce: req.authNonce });
     const newHash = hashToken(newRefreshToken);
     const newExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
@@ -770,7 +775,7 @@ router.post(
 /**
  * 4. Đăng xuất & Thu hồi Refresh Token tức thì
  */
-router.post('/logout', async (req, res) => {
+router.post('/logout', requireAuthNonce, async (req, res) => {
   const { refreshToken } = req.body || {};
   if (refreshToken) {
     const tokenHash = hashToken(refreshToken);
@@ -802,7 +807,7 @@ router.post('/logout', async (req, res) => {
 /**
  * 5. Ràng buộc thiết bị (Device Binding)
  */
-router.post('/bind-device', authenticateToken, async (req, res) => {
+router.post('/bind-device', authenticateToken, requireAuthNonce, async (req, res) => {
   const { devicePublicKey } = req.body;
   const { ip, userAgent } = getClientInfo(req);
 
@@ -906,9 +911,10 @@ router.put(
 router.post(
   '/change-password',
   authenticateToken,
+  requireAuthNonce,
   validateRequestSchema({
     requiredFields: ['currentPassword', 'newPassword'],
-    allowedFields: ['currentPassword', 'newPassword']
+    allowedFields: ['currentPassword', 'newPassword', 'nonce', 'clientNonce', 'timestamp']
   }),
   async (req, res) => {
     const { currentPassword, newPassword } = req.body;
