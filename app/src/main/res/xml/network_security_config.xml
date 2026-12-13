@@ -26,7 +26,7 @@
 
     <!-- VPS: chỉ cho phép HTTPS và kiểm tra SPKI của chứng chỉ máy chủ. -->
     <domain-config cleartextTrafficPermitted="false">
-        <domain>42.96.5.186</domain>
+        <domain includeSubdomains="false">42.96.5.186</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="@raw/secureticket_tls_cert" />
