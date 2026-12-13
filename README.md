@@ -75,6 +75,8 @@ App mặc định kết nối VPS qua `https://42.96.5.186:5443/`. Màn đăng n
 
 Trong màn hình đặt vé của Khách hàng, mô hình **Sân khấu 360°** hiển thị sân khấu trung tâm và các khu ghế bao quanh. Kéo ngang để xoay, chụm hoặc tách hai ngón để thu phóng và chạm ghế để chọn.
 
+Trong bản debug, **Cài đặt → API Inspector · Chucker** mở màn hình Chucker để xem các yêu cầu API, mã HTTP và thời gian xử lý. Chucker không ghi nội dung yêu cầu hoặc phản hồi, ẩn header xác thực và bỏ qua luồng đồng bộ Web Lab có tham số tài khoản. Dữ liệu được giữ tối đa một giờ; bản release dùng thư viện Chucker no-op.
+
 Sơ đồ mặc định có 416 ghế đánh số. Khu Standard vòng ngoài có 120 ghế và Platinum có 96 ghế. Số vé có thể đặt còn phụ thuộc vào lượng vé mở bán của từng sự kiện.
 
 Trong Ví vé, mục **Sắp tới** hiển thị vé **Hợp lệ**. Mục **Lịch sử** hiển thị vé **Đã dùng**, **Hết hạn** hoặc **Đã thu hồi**. Vé chưa dùng hết hạn khi sự kiện kết thúc. Màn hình Chi tiết vé chỉ hiện mã QR sau khi xác nhận với máy chủ rằng vé còn hợp lệ. Chi tiết vé hiển thị thông tin vé, sự kiện và các lần chuyển nhượng nếu có. Với vé hợp lệ, khách có thể đưa mã QR cho nhân viên soát vé.
