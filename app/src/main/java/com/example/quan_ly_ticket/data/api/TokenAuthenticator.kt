@@ -60,6 +60,7 @@ class TokenAuthenticator(
             val refreshClientBuilder = OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
+                .addInterceptor(ApiInspector.interceptor(context))
             ApiClient.applyTlsPinning(refreshClientBuilder, context.applicationContext, currentBaseUrl)
             val refreshClient = refreshClientBuilder.build()
 

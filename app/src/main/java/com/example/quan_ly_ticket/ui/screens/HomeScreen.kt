@@ -37,7 +37,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.quan_ly_ticket.BuildConfig
 import com.example.quan_ly_ticket.data.api.ApiClient
+import com.example.quan_ly_ticket.data.api.ApiInspector
 import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.ChangePasswordRequest
 import com.example.quan_ly_ticket.data.model.CreateOrderData
@@ -1701,6 +1703,8 @@ private fun SettingsView(
     onOpenNotifications: () -> Unit = {},
     onLogoutClick: () -> Unit
 ) {
+    val context = LocalContext.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1928,6 +1932,38 @@ private fun SettingsView(
                 }
 
                 HorizontalDivider(color = BorderLight)
+
+                if (BuildConfig.DEBUG) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { ApiInspector.open(context) }
+                            .padding(horizontal = 15.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Http,
+                            contentDescription = null,
+                            tint = PrimaryBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "API Inspector · Chucker",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextDark,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    HorizontalDivider(color = BorderLight)
+                }
 
                 // About item
                 Row(

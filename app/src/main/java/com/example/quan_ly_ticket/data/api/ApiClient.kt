@@ -162,6 +162,7 @@ object ApiClient {
         val clientBuilder = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor(ApiInspector.interceptor(appContext))
             .addInterceptor { chain ->
                 val nonce = UUID.randomUUID().toString().replace("-", "")
                 val ts = (System.currentTimeMillis() / 1000L).toString()
