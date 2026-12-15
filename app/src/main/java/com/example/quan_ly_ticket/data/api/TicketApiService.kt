@@ -199,6 +199,13 @@ interface TicketApiService {
         @Body request: UpdateEventStatusRequest
     ): Response<ApiResponse<Any>>
 
+    @SecurityAction("event_pricing_update")
+    @PUT("api/events/{id}/pricing")
+    suspend fun updateEventPricing(
+        @Path("id") eventId: String,
+        @Body request: UpdateEventPricingRequest
+    ): Response<ApiResponse<Any>>
+
     @SecurityAction("ticket_revoke")
     @POST("api/tickets/{id}/revoke")
     suspend fun revokeTicket(

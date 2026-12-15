@@ -114,6 +114,7 @@ data class Event(
     @SerializedName("total_tickets") val totalTickets: Int,
     @SerializedName("available_tickets") val availableTickets: Int,
     @SerializedName("ticket_price") val ticketPrice: Double,
+    @SerializedName("zone_prices") val zonePrices: Map<String, Double>? = null,
     @SerializedName("status") val status: String
 )
 
@@ -260,11 +261,40 @@ data class ZoneTierInfo(
     @SerializedName("name") val name: String,
     @SerializedName("multiplier") val multiplier: Double = 1.0,
     @SerializedName("price") val price: Double,
+    @SerializedName("isCustomPrice") val isCustomPrice: Boolean = false,
     @SerializedName("perks") val perks: String = "",
     @SerializedName("totalSeats") val totalSeats: Int? = null,
     @SerializedName("availableSeats") val availableSeats: Int = 40,
     @SerializedName("seatNumbers") val seatNumbers: List<String>? = null
 )
+
+data class DefaultZoneTierSpec(
+    val code: String,
+    val name: String,
+    val multiplier: Double,
+    val seatCount: Int
+)
+
+val DEFAULT_ZONE_TIER_SPECS = listOf(
+    DefaultZoneTierSpec("STAGE-V", "Stage View 360°", 1.5, 40),
+    DefaultZoneTierSpec("VIP-A", "VIP Khu A", 1.4, 48),
+    DefaultZoneTierSpec("VIP-B", "VIP Khu B", 1.3, 48),
+    DefaultZoneTierSpec("PLATINUM", "Platinum Lounge", 1.2, 96),
+    DefaultZoneTierSpec("FANZONE", "Fanzone Sôi động", 1.1, 64),
+    DefaultZoneTierSpec("PREM-S", "Standard Tiêu chuẩn", 1.0, 120)
+)
+
+val MAX_STADIUM_SEATS = DEFAULT_ZONE_TIER_SPECS.sumOf { it.seatCount }
+
+const val FIXED_VENUE_LOCATION = "SVĐ SecureTicket Arena 360°, Hà Nội"
+
+fun computeDefaultTierPrice(basePrice: Double, multiplier: Double): Double =
+    kotlin.math.round((basePrice * multiplier) / 100.0) * 100.0
+
+fun resolveEventZonePrice(basePrice: Double, zonePrices: Map<String, Double>?, spec: DefaultZoneTierSpec): Double {
+    val custom = zonePrices?.get(spec.code)
+    return if (custom != null && custom > 0.0) custom else computeDefaultTierPrice(basePrice, spec.multiplier)
+}
 
 data class BookingContextData(
     @SerializedName("event") val event: Event,
@@ -417,6 +447,7 @@ data class OrganizerEventItem(
     @SerializedName("total_tickets") val totalTickets: Int = 0,
     @SerializedName("available_tickets") val availableTickets: Int = 0,
     @SerializedName("ticket_price") val ticketPrice: Double = 0.0,
+    @SerializedName("zone_prices") val zonePrices: Map<String, Double>? = null,
     @SerializedName("status") val status: String = "UPCOMING",
     @SerializedName("issued_count") val issuedCount: Int = 0,
     @SerializedName("used_count") val usedCount: Int = 0
@@ -567,7 +598,13 @@ data class CreateEventRequest(
     @SerializedName("startTime") val startTime: String,
     @SerializedName("endTime") val endTime: String,
     @SerializedName("totalTickets") val totalTickets: Int,
-    @SerializedName("ticketPrice") val ticketPrice: Double
+    @SerializedName("ticketPrice") val ticketPrice: Double,
+    @SerializedName("zonePrices") val zonePrices: Map<String, Double>? = null
+)
+
+data class UpdateEventPricingRequest(
+    @SerializedName("ticketPrice") val ticketPrice: Double? = null,
+    @SerializedName("zonePrices") val zonePrices: Map<String, Double>? = null
 )
 
 data class UpdateEventStatusRequest(

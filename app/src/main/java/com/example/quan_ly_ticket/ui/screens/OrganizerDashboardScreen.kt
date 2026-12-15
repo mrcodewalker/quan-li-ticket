@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -33,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,6 +123,7 @@ fun OrganizerDashboardScreen(
 
     var severityFilter by remember { mutableStateOf("ALL") }
     var showCreateEventSheet by remember { mutableStateOf(false) }
+    var editingPricingEvent by remember { mutableStateOf<OrganizerEventItem?>(null) }
     var showEventRevenueSheet by remember { mutableStateOf(false) }
     var showLogoutConfirmation by remember { mutableStateOf(false) }
 
@@ -600,12 +603,38 @@ fun OrganizerDashboardScreen(
                                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                                 )
                                                             }
+                                                            val customPrices = ev.zonePrices
+                                                            val priceSummaryText = if (!customPrices.isNullOrEmpty()) {
+                                                                val resolvedAll = DEFAULT_ZONE_TIER_SPECS.map { spec ->
+                                                                    resolveEventZonePrice(ev.ticketPrice, customPrices, spec)
+                                                                }
+                                                                val minP = resolvedAll.minOrNull() ?: ev.ticketPrice
+                                                                val maxP = resolvedAll.maxOrNull() ?: ev.ticketPrice
+                                                                if (minP == maxP) "${formatter.format(minP)} ₫"
+                                                                else "${formatter.format(minP)} – ${formatter.format(maxP)} ₫"
+                                                            } else {
+                                                                "Từ ${formatter.format(ev.ticketPrice)} ₫"
+                                                            }
                                                             Text(
-                                                                text = "${formatter.format(ev.ticketPrice)} ₫",
+                                                                text = priceSummaryText,
                                                                 fontSize = 11.sp,
                                                                 fontWeight = FontWeight.ExtraBold,
                                                                 color = roleAccent
                                                             )
+                                                            if (!customPrices.isNullOrEmpty()) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(5.dp),
+                                                                    color = InfoBg
+                                                                ) {
+                                                                    Text(
+                                                                        text = "GIÁ RIÊNG",
+                                                                        fontSize = 8.sp,
+                                                                        fontWeight = FontWeight.ExtraBold,
+                                                                        color = InfoFg,
+                                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                         Text(
                                                             text = ev.title,
@@ -650,35 +679,53 @@ fun OrganizerDashboardScreen(
                                                             modifier = Modifier.weight(1f)
                                                         )
                                                         Spacer(Modifier.width(8.dp))
-                                                        OutlinedButton(
-                                                            onClick = {
-                                                                val nextStatus = if (isOpen) "CANCELLED" else "UPCOMING"
-                                                                scope.launch {
-                                                                    try {
-                                                                        val res = ApiClient.getService(context)
-                                                                            .updateEventStatus(ev.id, UpdateEventStatusRequest(nextStatus))
-                                                                        if (res.isSuccessful) {
-                                                                            Toast.makeText(
-                                                                                context,
-                                                                                if (isOpen) "Đã tạm khóa bán vé sự kiện" else "Đã mở bán lại sự kiện",
-                                                                                Toast.LENGTH_SHORT
-                                                                            ).show()
-                                                                            loadAll()
-                                                                        }
-                                                                    } catch (_: Exception) { }
-                                                                }
-                                                            },
-                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                            shape = RoundedCornerShape(9.dp),
-                                                            border = BorderStroke(1.dp, if (isOpen) DangerBorder else InfoBorder),
-                                                            modifier = Modifier.height(30.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = if (isOpen) "Tạm đóng" else "Mở bán lại",
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                color = if (isOpen) DangerFg else roleAccent
-                                                            )
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                            OutlinedButton(
+                                                                onClick = { editingPricingEvent = ev },
+                                                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                                                shape = RoundedCornerShape(9.dp),
+                                                                border = BorderStroke(1.dp, roleAccent.copy(alpha = 0.4f)),
+                                                                modifier = Modifier.height(32.dp)
+                                                            ) {
+                                                                Icon(Icons.Default.Edit, null, tint = roleAccent, modifier = Modifier.size(12.dp))
+                                                                Spacer(Modifier.width(4.dp))
+                                                                Text(
+                                                                    text = "Chỉnh giá",
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.ExtraBold,
+                                                                    color = roleAccent
+                                                                )
+                                                            }
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    val nextStatus = if (isOpen) "CANCELLED" else "UPCOMING"
+                                                                    scope.launch {
+                                                                        try {
+                                                                            val res = ApiClient.getService(context)
+                                                                                .updateEventStatus(ev.id, UpdateEventStatusRequest(nextStatus))
+                                                                            if (res.isSuccessful) {
+                                                                                Toast.makeText(
+                                                                                    context,
+                                                                                    if (isOpen) "Đã tạm khóa bán vé sự kiện" else "Đã mở bán lại sự kiện",
+                                                                                    Toast.LENGTH_SHORT
+                                                                                ).show()
+                                                                                loadAll()
+                                                                            }
+                                                                        } catch (_: Exception) { }
+                                                                    }
+                                                                },
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                shape = RoundedCornerShape(9.dp),
+                                                                border = BorderStroke(1.dp, if (isOpen) DangerBorder else InfoBorder),
+                                                                modifier = Modifier.height(32.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = if (isOpen) "Tạm đóng" else "Mở bán lại",
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.ExtraBold,
+                                                                    color = if (isOpen) DangerFg else roleAccent
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1662,9 +1709,17 @@ fun OrganizerDashboardScreen(
     // Bottom Sheet Tạo Sự Kiện Mới (POST /api/events)
     if (showCreateEventSheet) {
         var evTitle by remember { mutableStateOf("") }
-        var evLocation by remember { mutableStateOf("Trung tâm Hội nghị Quốc gia, Hà Nội") }
+        val fixedLocation = FIXED_VENUE_LOCATION
         var evPrice by remember { mutableStateOf("2000") }
         var evQty by remember { mutableStateOf("300") }
+        var useCustomZonePricing by remember { mutableStateOf(true) }
+        var zonePriceInputs by remember {
+            mutableStateOf(
+                DEFAULT_ZONE_TIER_SPECS.associate { spec ->
+                    spec.code to computeDefaultTierPrice(2000.0, spec.multiplier).toLong().toString()
+                }
+            )
+        }
         var isCreating by remember { mutableStateOf(false) }
 
         ModalBottomSheet(
@@ -1675,6 +1730,8 @@ fun OrganizerDashboardScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 22.dp)
                     .padding(bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1687,7 +1744,7 @@ fun OrganizerDashboardScreen(
                     Text("Phát hành sự kiện mới", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
                 }
                 Text(
-                    text = "Vé của sự kiện sẽ được kiểm tra khi khách vào cổng.",
+                    text = "Bạn có thể tự đặt giá cho từng khu vực khán đài hoặc dùng giá gốc × hệ số.",
                     fontSize = 11.sp,
                     color = TextMuted
                 )
@@ -1697,29 +1754,120 @@ fun OrganizerDashboardScreen(
                     placeholder = { Text("VD: Đêm Nhạc Sinh Viên KMA 2026") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
                 )
-                OutlinedTextField(
-                    value = evLocation, onValueChange = { evLocation = it },
-                    label = { Text("Địa điểm tổ chức") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = evPrice, onValueChange = { evPrice = it.filter { c -> c.isDigit() } },
-                        label = { Text("Giá vé gốc (VND)") },
-                        singleLine = true, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)
-                    )
-                    OutlinedTextField(
-                        value = evQty, onValueChange = { evQty = it.filter { c -> c.isDigit() } },
-                        label = { Text("Tổng số vé") },
-                        singleLine = true, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)
-                    )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, BorderLight)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.Stadium, contentDescription = null, tint = roleAccent, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Địa điểm cố định (Mô hình 3D)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextMuted
+                            )
+                            Text(
+                                text = fixedLocation,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextDark
+                            )
+                        }
+                    }
                 }
+                val parsedQty = evQty.toIntOrNull()
+                val qtyExceedsCap = parsedQty != null && parsedQty > MAX_STADIUM_SEATS
+                OutlinedTextField(
+                    value = evQty,
+                    onValueChange = { evQty = it.filter { c -> c.isDigit() } },
+                    label = { Text("Tổng số vé mở bán (tối đa $MAX_STADIUM_SEATS ghế)") },
+                    isError = qtyExceedsCap || (evQty.isNotEmpty() && (parsedQty ?: 0) < 1),
+                    supportingText = {
+                        Text(
+                            text = if (qtyExceedsCap) {
+                                "Vượt sức chứa thực tế của sân ($MAX_STADIUM_SEATS ghế)"
+                            } else {
+                                "Sức chứa sơ đồ 6 khu vực hiện tại: $MAX_STADIUM_SEATS ghế"
+                            },
+                            fontSize = 11.sp
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                ZonePricingEditorSection(
+                    useCustomPricing = useCustomZonePricing,
+                    onToggleCustomPricing = { useCustomZonePricing = it },
+                    basePriceText = evPrice,
+                    onBasePriceChange = { evPrice = it.filter { c -> c.isDigit() } },
+                    zonePriceInputs = zonePriceInputs,
+                    onZonePriceChange = { code, value ->
+                        zonePriceInputs = zonePriceInputs.toMutableMap().apply {
+                            put(code, value.filter { c -> c.isDigit() })
+                        }
+                    },
+                    onFillFromBasePrice = {
+                        val base = evPrice.toDoubleOrNull()?.takeIf { it > 0 } ?: 2000.0
+                        zonePriceInputs = DEFAULT_ZONE_TIER_SPECS.associate { spec ->
+                            spec.code to computeDefaultTierPrice(base, spec.multiplier).toLong().toString()
+                        }
+                    },
+                    accent = roleAccent,
+                    formatter = formatter
+                )
+
                 Button(
                     onClick = {
-                        if (evTitle.isBlank() || evLocation.isBlank()) {
-                            Toast.makeText(context, "Vui lòng nhập tên và địa điểm sự kiện", Toast.LENGTH_SHORT).show()
+                        if (evTitle.isBlank()) {
+                            Toast.makeText(context, "Vui lòng nhập tên sự kiện", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
+                        val validQty = evQty.toIntOrNull()
+                        if (validQty == null || validQty < 1 || validQty > MAX_STADIUM_SEATS) {
+                            Toast.makeText(context, "Tổng số vé phải từ 1 đến $MAX_STADIUM_SEATS ghế", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val parsedCustomZones = if (useCustomZonePricing) {
+                            val map = mutableMapOf<String, Double>()
+                            for (spec in DEFAULT_ZONE_TIER_SPECS) {
+                                val raw = zonePriceInputs[spec.code].orEmpty().trim()
+                                if (raw.isEmpty()) {
+                                    Toast.makeText(context, "Vui lòng nhập giá cho khu vực ${spec.name}", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                val num = raw.toDoubleOrNull()
+                                if (num == null || num <= 0.0) {
+                                    Toast.makeText(context, "Giá khu vực ${spec.name} phải lớn hơn 0", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                map[spec.code] = num
+                            }
+                            map
+                        } else null
+
+                        val basePrice = if (useCustomZonePricing) {
+                            parsedCustomZones?.get("PREM-S")
+                                ?: parsedCustomZones?.values?.minOrNull()
+                                ?: 2000.0
+                        } else {
+                            val bp = evPrice.toDoubleOrNull()
+                            if (bp == null || bp <= 0.0) {
+                                Toast.makeText(context, "Giá vé gốc phải lớn hơn 0", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            bp
+                        }
+
                         isCreating = true
                         scope.launch {
                             try {
@@ -1727,11 +1875,12 @@ fun OrganizerDashboardScreen(
                                     CreateEventRequest(
                                         title = evTitle.trim(),
                                         description = "Sự kiện do ban tổ chức tạo trên SecureTicket.",
-                                        location = evLocation.trim(),
+                                        location = fixedLocation,
                                         startTime = "2026-12-30T19:30:00",
                                         endTime = "2026-12-30T23:00:00",
-                                        totalTickets = evQty.toIntOrNull() ?: 200,
-                                        ticketPrice = evPrice.toDoubleOrNull() ?: 2000.0
+                                        totalTickets = validQty,
+                                        ticketPrice = basePrice,
+                                        zonePrices = parsedCustomZones
                                     )
                                 )
                                 if (res.isSuccessful && res.body()?.success == true) {
@@ -1756,6 +1905,140 @@ fun OrganizerDashboardScreen(
                 ) {
                     if (isCreating) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp))
                     else Text("Phát hành sự kiện ngay", fontWeight = FontWeight.ExtraBold)
+                }
+            }
+        }
+    }
+
+    // Bottom Sheet Cấu hình / Chỉnh sửa Giá từng Khu vực (PUT /api/events/{id}/pricing)
+    editingPricingEvent?.let { targetEvent ->
+        var useCustomZonePricing by remember(targetEvent.id) {
+            mutableStateOf(true)
+        }
+        var basePriceText by remember(targetEvent.id) {
+            mutableStateOf(targetEvent.ticketPrice.toLong().coerceAtLeast(1000L).toString())
+        }
+        var zonePriceInputs by remember(targetEvent.id) {
+            mutableStateOf(
+                DEFAULT_ZONE_TIER_SPECS.associate { spec ->
+                    val current = resolveEventZonePrice(targetEvent.ticketPrice, targetEvent.zonePrices, spec)
+                    spec.code to current.toLong().toString()
+                }
+            )
+        }
+        var isSavingPricing by remember { mutableStateOf(false) }
+
+        ModalBottomSheet(
+            onDismissRequest = { if (!isSavingPricing) editingPricingEvent = null },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Payments, null, tint = roleAccent, modifier = Modifier.size(22.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Cấu hình giá từng khu vực", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = TextDark)
+                        Text(
+                            text = targetEvent.title,
+                            fontSize = 11.sp,
+                            color = TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                ZonePricingEditorSection(
+                    useCustomPricing = useCustomZonePricing,
+                    onToggleCustomPricing = { useCustomZonePricing = it },
+                    basePriceText = basePriceText,
+                    onBasePriceChange = { basePriceText = it.filter { c -> c.isDigit() } },
+                    zonePriceInputs = zonePriceInputs,
+                    onZonePriceChange = { code, value ->
+                        zonePriceInputs = zonePriceInputs.toMutableMap().apply {
+                            put(code, value.filter { c -> c.isDigit() })
+                        }
+                    },
+                    onFillFromBasePrice = {
+                        val base = basePriceText.toDoubleOrNull()?.takeIf { it > 0 } ?: targetEvent.ticketPrice
+                        zonePriceInputs = DEFAULT_ZONE_TIER_SPECS.associate { spec ->
+                            spec.code to computeDefaultTierPrice(base, spec.multiplier).toLong().toString()
+                        }
+                    },
+                    accent = roleAccent,
+                    formatter = formatter
+                )
+
+                Button(
+                    onClick = {
+                        val requestBody = if (useCustomZonePricing) {
+                            val map = mutableMapOf<String, Double>()
+                            for (spec in DEFAULT_ZONE_TIER_SPECS) {
+                                val raw = zonePriceInputs[spec.code].orEmpty().trim()
+                                if (raw.isEmpty()) {
+                                    Toast.makeText(context, "Vui lòng nhập giá cho khu vực ${spec.name}", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                val num = raw.toDoubleOrNull()
+                                if (num == null || num <= 0.0) {
+                                    Toast.makeText(context, "Giá khu vực ${spec.name} phải lớn hơn 0", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                map[spec.code] = num
+                            }
+                            UpdateEventPricingRequest(
+                                ticketPrice = map["PREM-S"] ?: map.values.minOrNull(),
+                                zonePrices = map
+                            )
+                        } else {
+                            val bp = basePriceText.toDoubleOrNull()
+                            if (bp == null || bp <= 0.0) {
+                                Toast.makeText(context, "Giá vé gốc phải lớn hơn 0", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            UpdateEventPricingRequest(
+                                ticketPrice = bp,
+                                zonePrices = null
+                            )
+                        }
+
+                        isSavingPricing = true
+                        scope.launch {
+                            try {
+                                val res = ApiClient.getService(context).updateEventPricing(targetEvent.id, requestBody)
+                                if (res.isSuccessful && res.body()?.success == true) {
+                                    Toast.makeText(context, "Đã cập nhật bảng giá sự kiện!", Toast.LENGTH_LONG).show()
+                                    editingPricingEvent = null
+                                    loadAll()
+                                } else {
+                                    Toast.makeText(context, res.body()?.error ?: "Không thể cập nhật bảng giá", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                Toast.makeText(context, "Lỗi: ${e.message}", Toast.LENGTH_SHORT).show()
+                            } finally {
+                                isSavingPricing = false
+                            }
+                        }
+                    },
+                    enabled = !isSavingPricing,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = roleAccent)
+                ) {
+                    if (isSavingPricing) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp))
+                    else Text("Lưu bảng giá mới", fontWeight = FontWeight.ExtraBold)
                 }
             }
         }
@@ -1926,6 +2209,188 @@ private fun OrgKpiCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZonePricingEditorSection(
+    useCustomPricing: Boolean,
+    onToggleCustomPricing: (Boolean) -> Unit,
+    basePriceText: String,
+    onBasePriceChange: (String) -> Unit,
+    zonePriceInputs: Map<String, String>,
+    onZonePriceChange: (code: String, value: String) -> Unit,
+    onFillFromBasePrice: () -> Unit,
+    accent: Color,
+    formatter: DecimalFormat
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Hình thức định giá vé", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextDark)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFFF1F5F9))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                true to "Tự chỉnh từng phần",
+                false to "Giá gốc × hệ số"
+            ).forEach { (customMode, label) ->
+                val active = useCustomPricing == customMode
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (active) Color.White else Color.Transparent)
+                        .clickable { onToggleCustomPricing(customMode) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = if (active) accent else TextMuted
+                    )
+                }
+            }
+        }
+
+        if (useCustomPricing) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = basePriceText,
+                    onValueChange = onBasePriceChange,
+                    label = { Text("Giá gốc tham chiếu (VND)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                OutlinedButton(
+                    onClick = onFillFromBasePrice,
+                    modifier = Modifier.height(52.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) {
+                    Text(
+                        text = "Điền theo\nhệ số",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFFF8FAFC),
+                border = BorderStroke(1.dp, BorderLight)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Giá bán riêng cho 6 khu vực",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextDark
+                    )
+                    DEFAULT_ZONE_TIER_SPECS.forEach { spec ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = spec.name,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${spec.code} · ${spec.seatCount} ghế",
+                                    fontSize = 10.sp,
+                                    color = TextMuted
+                                )
+                            }
+                            OutlinedTextField(
+                                value = zonePriceInputs[spec.code].orEmpty(),
+                                onValueChange = { onZonePriceChange(spec.code, it) },
+                                suffix = { Text("₫", fontSize = 12.sp, color = TextMuted) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.width(138.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            OutlinedTextField(
+                value = basePriceText,
+                onValueChange = onBasePriceChange,
+                label = { Text("Giá vé gốc Standard (VND)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            val baseVal = basePriceText.toDoubleOrNull() ?: 0.0
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFFF8FAFC),
+                border = BorderStroke(1.dp, BorderLight)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Bảng giá tự động theo hệ số",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextDark
+                    )
+                    DEFAULT_ZONE_TIER_SPECS.forEach { spec ->
+                        val computed = computeDefaultTierPrice(baseVal, spec.multiplier)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${spec.name} (${spec.multiplier}x)",
+                                fontSize = 11.sp,
+                                color = TextMuted
+                            )
+                            Text(
+                                text = "${formatter.format(computed)} ₫",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                color = TextDark
+                            )
+                        }
+                    }
+                }
             }
         }
     }

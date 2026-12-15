@@ -45,11 +45,13 @@ import com.example.quan_ly_ticket.data.local.SecurePreferences
 import com.example.quan_ly_ticket.data.model.BookingContextData
 import com.example.quan_ly_ticket.data.model.CreateOrderData
 import com.example.quan_ly_ticket.data.model.CreateOrderRequest
+import com.example.quan_ly_ticket.data.model.DEFAULT_ZONE_TIER_SPECS
 import com.example.quan_ly_ticket.data.model.Event
 import com.example.quan_ly_ticket.data.model.JoinQueueRequest
 import com.example.quan_ly_ticket.data.model.LeaveQueueRequest
 import com.example.quan_ly_ticket.data.model.QueueData
 import com.example.quan_ly_ticket.data.model.ZoneTierInfo
+import com.example.quan_ly_ticket.data.model.resolveEventZonePrice
 import com.example.quan_ly_ticket.security.KeystoreManager
 import com.example.quan_ly_ticket.security.SecurityDebugLog
 import com.example.quan_ly_ticket.ui.components.EventCoverImage
@@ -89,23 +91,16 @@ private fun ZoneTierInfo.catalogueSeats(): List<String> {
     }
 }
 
-private fun buildFallbackZones(basePrice: Double): List<ZoneTierInfo> {
-    val specs = listOf(
-        Triple("STAGE-V", "Stage View 360°", 1.5),
-        Triple("VIP-A", "VIP Khu A", 1.4),
-        Triple("VIP-B", "VIP Khu B", 1.3),
-        Triple("PLATINUM", "Platinum Lounge", 1.2),
-        Triple("FANZONE", "Fanzone Sôi động", 1.1),
-        Triple("PREM-S", "Standard Tiêu chuẩn", 1.0)
-    )
-    return specs.map { (code, name, mult) ->
-        val computed = ((basePrice * mult) / 100.0).roundToInt() * 100.0
-        val seatNums = numberedSeats(fallbackSeatCounts.getValue(code))
+private fun buildFallbackZones(basePrice: Double, customZonePrices: Map<String, Double>? = null): List<ZoneTierInfo> {
+    return DEFAULT_ZONE_TIER_SPECS.map { spec ->
+        val computed = resolveEventZonePrice(basePrice, customZonePrices, spec)
+        val seatNums = numberedSeats(spec.seatCount)
         ZoneTierInfo(
-            code = code,
-            name = name,
-            multiplier = mult,
+            code = spec.code,
+            name = spec.name,
+            multiplier = spec.multiplier,
             price = computed,
+            isCustomPrice = customZonePrices?.get(spec.code)?.let { it > 0.0 } == true,
             perks = "Vé chính chủ · Mã QR tự động làm mới",
             totalSeats = seatNums.size,
             availableSeats = seatNums.size,
@@ -139,9 +134,9 @@ fun EventBookingScreen(
         return key !in soldSet && key !in heldSet
     }
 
-    val zones by remember(event.id, event.ticketPrice) {
+    val zones by remember(event.id, event.ticketPrice, event.zonePrices) {
         derivedStateOf {
-            bookingContext?.zones.orEmpty().ifEmpty { buildFallbackZones(event.ticketPrice) }.map { zone ->
+            bookingContext?.zones.orEmpty().ifEmpty { buildFallbackZones(event.ticketPrice, event.zonePrices) }.map { zone ->
                 val seats = zone.catalogueSeats()
                 zone.copy(
                     seatNumbers = seats,
@@ -499,12 +494,25 @@ fun EventBookingScreen(
                     // 3. Visual Stage & Arena Zone Map
                     GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = "Sân khấu 360°",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = TextDark
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Sân khấu 360° · 416 ghế",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = TextDark
+                                )
+                                Text(
+                                    text = event.location,
+                                    fontSize = 10.sp,
+                                    color = TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
 
                             Stadium3DView(
                                 selectedZoneCode = activeZone.code,

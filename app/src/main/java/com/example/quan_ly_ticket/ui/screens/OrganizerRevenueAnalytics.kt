@@ -84,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.quan_ly_ticket.data.model.DetailedEventRevenueItem
+import com.example.quan_ly_ticket.data.model.FIXED_VENUE_LOCATION
+import com.example.quan_ly_ticket.data.model.MAX_STADIUM_SEATS
 import com.example.quan_ly_ticket.data.model.MonthlyRevenuePoint
 import com.example.quan_ly_ticket.data.model.OrganizerRevenueAnalyticsData
 import com.example.quan_ly_ticket.data.model.VenueRevenueItem
@@ -163,7 +165,10 @@ fun OrganizerRevenueAnalyticsTab(
         mutableStateOf(if (selectedMonth != null) TimeSeriesMode.DAILY else TimeSeriesMode.MONTHLY)
     }
     var visualType by remember { mutableStateOf(ChartVisualType.BAR) }
-    var breakdownTab by remember { mutableStateOf(BreakdownTab.VENUE) }
+    val hasMultipleVenues = analytics.venueRevenue.size > 1
+    var breakdownTab by remember(hasMultipleVenues) {
+        mutableStateOf(if (hasMultipleVenues) BreakdownTab.VENUE else BreakdownTab.EVENT)
+    }
     var onlyWithRevenue by remember { mutableStateOf(false) }
     var expandedVenueKey by remember { mutableStateOf<String?>(null) }
     var expandedEventId by remember { mutableStateOf<String?>(null) }
@@ -317,68 +322,93 @@ fun OrganizerRevenueAnalyticsTab(
                 }
             }
 
-            // Venue / Sân Selector Bar (tap to search & pick from bottom sheet)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // Venue / Sân Selector Bar (locked badge for single fixed stadium, searchable picker when multiple venues)
+            if (analytics.venueRevenue.size <= 1) {
                 Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showVenuePickerSheet = true },
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    color = if (selectedLocation != null) InfoBg else Color(0xFFF8FAFC),
-                    border = BorderStroke(1.dp, if (selectedLocation != null) accent.copy(alpha = 0.35f) else BorderLight)
+                    color = Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, BorderLight)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Stadium,
-                                contentDescription = null,
-                                tint = if (selectedLocation != null) accent else TextMuted,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Text(
-                                text = selectedLocation ?: "Sân: Tất cả (${analytics.venueRevenue.size} sân)",
-                                fontSize = 12.sp,
-                                fontWeight = if (selectedLocation != null) FontWeight.Bold else FontWeight.SemiBold,
-                                color = if (selectedLocation != null) accent else TextDark,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Chọn sân",
-                            tint = if (selectedLocation != null) accent else TextMuted,
-                            modifier = Modifier.size(18.dp)
+                        Icon(Icons.Default.Stadium, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
+                        Text(
+                            text = "${analytics.venueRevenue.firstOrNull()?.location ?: FIXED_VENUE_LOCATION} · Sức chứa $MAX_STADIUM_SEATS ghế",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-
-                if (selectedLocation != null) {
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Surface(
                         modifier = Modifier
-                            .size(44.dp)
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectLocation(null) },
+                            .clickable { showVenuePickerSheet = true },
                         shape = RoundedCornerShape(12.dp),
-                        color = DangerBg,
-                        border = BorderStroke(1.dp, DangerFg.copy(alpha = 0.25f))
+                        color = if (selectedLocation != null) InfoBg else Color(0xFFF8FAFC),
+                        border = BorderStroke(1.dp, if (selectedLocation != null) accent.copy(alpha = 0.35f) else BorderLight)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Close, contentDescription = "Bỏ lọc sân", tint = DangerFg, modifier = Modifier.size(18.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Stadium,
+                                    contentDescription = null,
+                                    tint = if (selectedLocation != null) accent else TextMuted,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = selectedLocation ?: "Sân: Tất cả (${analytics.venueRevenue.size} sân)",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selectedLocation != null) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (selectedLocation != null) accent else TextDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Chọn sân",
+                                tint = if (selectedLocation != null) accent else TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    if (selectedLocation != null) {
+                        Surface(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectLocation(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = DangerBg,
+                            border = BorderStroke(1.dp, DangerFg.copy(alpha = 0.25f))
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Close, contentDescription = "Bỏ lọc sân", tint = DangerFg, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
