@@ -13,6 +13,27 @@ import {
 
 const router = express.Router();
 
+function parseOptionalInt(value, min, max) {
+  if (value === undefined || value === null || value === '' || String(value).toUpperCase() === 'ALL') {
+    return null;
+  }
+  const parsed = Number.parseInt(String(value), 10);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    return null;
+  }
+  return parsed;
+}
+
+function normalizeVenueLocation(location) {
+  const trimmed = String(location || '').trim();
+  return trimmed || 'Chưa cập nhật địa điểm';
+}
+
+function roundPercent(part, total) {
+  if (!total || total <= 0 || !part || part <= 0) return 0;
+  return Number(((part / total) * 100).toFixed(1));
+}
+
 /**
  * Lấy danh sách tất cả sự kiện mở bán
  */
@@ -162,6 +183,402 @@ router.get('/organizer/dashboard', authenticateToken, authorizeRoles('ORGANIZER'
     });
   } catch (error) {
     console.error('[Events] Organizer dashboard error:', error);
+    res.status(500).json({ success: false, error: 'Internal server error.' });
+  }
+});
+
+/**
+ * Thống kê doanh thu chi tiết theo tháng, năm, từng sân (địa điểm) và từng sự kiện
+ * GET /api/events/organizer/revenue-analytics?year=2026&month=12&location=...
+ */
+router.get('/organizer/revenue-analytics', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN'), async (req, res) => {
+  try {
+    const isAdmin = req.user.role === 'ADMIN';
+    const organizerFilter = isAdmin ? '' : ' AND e.organizer_id = ?';
+    const organizerParams = isAdmin ? [] : [req.user.id];
+
+    const [nowRows] = await pool.execute(
+      'SELECT YEAR(CURDATE()) AS currentYear, MONTH(CURDATE()) AS currentMonth'
+    );
+    const currentYear = Number(nowRows[0]?.currentYear || new Date().getUTCFullYear());
+    const currentMonth = Number(nowRows[0]?.currentMonth || (new Date().getUTCMonth() + 1));
+
+    const requestedYear = parseOptionalInt(req.query?.year, 2000, 2100);
+    const selectedYear = requestedYear ?? currentYear;
+    const selectedMonth = parseOptionalInt(req.query?.month, 1, 12);
+    const rawLocation = typeof req.query?.location === 'string' ? req.query.location.trim() : '';
+    const selectedLocation = rawLocation && rawLocation.toUpperCase() !== 'ALL' ? rawLocation : null;
+
+    const locationFilter = selectedLocation ? ' AND TRIM(e.location) = ?' : '';
+    const locationParams = selectedLocation ? [selectedLocation] : [];
+    const scopedFilter = `${organizerFilter}${locationFilter}`;
+    const scopedParams = [...organizerParams, ...locationParams];
+    const paidAtExpr = 'COALESCE(o.paid_at, o.created_at)';
+
+    const [yearListRows] = await pool.execute(
+      `SELECT DISTINCT YEAR(${paidAtExpr}) AS year
+       FROM orders o
+       JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'${organizerFilter}
+       ORDER BY year DESC`,
+      organizerParams
+    );
+
+    const availableYears = [...new Set([
+      currentYear,
+      selectedYear,
+      ...yearListRows.map(r => Number(r.year)).filter(y => Number.isInteger(y) && y >= 2000)
+    ])].sort((a, b) => b - a);
+    const sortedYearsAsc = [...availableYears].sort((a, b) => a - b);
+
+    const isMonthlyFilter = selectedMonth !== null;
+    const currentPeriodSql = isMonthlyFilter
+      ? `YEAR(${paidAtExpr}) = ? AND MONTH(${paidAtExpr}) = ?`
+      : `YEAR(${paidAtExpr}) = ?`;
+    const currentPeriodParams = isMonthlyFilter ? [selectedYear, selectedMonth] : [selectedYear];
+
+    const prevYear = isMonthlyFilter && selectedMonth === 1 ? selectedYear - 1 : (isMonthlyFilter ? selectedYear : selectedYear - 1);
+    const prevMonth = isMonthlyFilter ? (selectedMonth === 1 ? 12 : selectedMonth - 1) : null;
+    const prevPeriodSql = isMonthlyFilter
+      ? `YEAR(${paidAtExpr}) = ? AND MONTH(${paidAtExpr}) = ?`
+      : `YEAR(${paidAtExpr}) = ?`;
+    const prevPeriodParams = isMonthlyFilter ? [prevYear, prevMonth] : [prevYear];
+
+    const [overviewRows] = await pool.execute(
+      `SELECT
+         COALESCE(SUM(o.amount), 0) AS allTimeRevenue,
+         COUNT(*) AS allTimeOrders,
+         COALESCE(SUM(CASE WHEN ${currentPeriodSql} THEN o.amount ELSE 0 END), 0) AS totalRevenue,
+         COALESCE(SUM(CASE WHEN ${currentPeriodSql} THEN 1 ELSE 0 END), 0) AS paidOrders,
+         COALESCE(SUM(CASE WHEN ${prevPeriodSql} THEN o.amount ELSE 0 END), 0) AS previousPeriodRevenue,
+         COALESCE(SUM(CASE WHEN ${prevPeriodSql} THEN 1 ELSE 0 END), 0) AS previousPeriodOrders
+       FROM orders o
+       JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'${scopedFilter}`,
+      [...currentPeriodParams, ...currentPeriodParams, ...prevPeriodParams, ...prevPeriodParams, ...scopedParams]
+    );
+
+    const ov = overviewRows[0] || {};
+    const totalRevenue = Number(ov.totalRevenue || 0);
+    const paidOrders = Number(ov.paidOrders || 0);
+    const previousPeriodRevenue = Number(ov.previousPeriodRevenue || 0);
+    const previousPeriodOrders = Number(ov.previousPeriodOrders || 0);
+    const growthPercent = previousPeriodRevenue > 0
+      ? Number((((totalRevenue - previousPeriodRevenue) / previousPeriodRevenue) * 100).toFixed(1))
+      : null;
+
+    const [yearlyRows] = await pool.execute(
+      `SELECT YEAR(${paidAtExpr}) AS year,
+              COALESCE(SUM(o.amount), 0) AS revenue,
+              COUNT(*) AS paidOrders
+       FROM orders o
+       JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'${scopedFilter}
+       GROUP BY YEAR(${paidAtExpr})
+       ORDER BY year ASC`,
+      scopedParams
+    );
+    const yearlyMap = new Map(yearlyRows.map(r => [Number(r.year), r]));
+    const yearlyRevenue = sortedYearsAsc.map(year => {
+      const row = yearlyMap.get(year);
+      const rev = Number(row?.revenue || 0);
+      const orders = Number(row?.paidOrders || 0);
+      return {
+        year,
+        revenue: rev,
+        paidOrders: orders,
+        avgOrderValue: orders > 0 ? Math.round(rev / orders) : 0
+      };
+    });
+
+    const [monthlyRows] = await pool.execute(
+      `SELECT MONTH(${paidAtExpr}) AS month,
+              COALESCE(SUM(o.amount), 0) AS revenue,
+              COUNT(*) AS paidOrders
+       FROM orders o
+       JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'
+         AND YEAR(${paidAtExpr}) = ?${scopedFilter}
+       GROUP BY MONTH(${paidAtExpr})
+       ORDER BY month ASC`,
+      [selectedYear, ...scopedParams]
+    );
+    const monthlyMap = new Map(monthlyRows.map(r => [Number(r.month), r]));
+    const monthlyRevenue = Array.from({ length: 12 }, (_, idx) => {
+      const month = idx + 1;
+      const row = monthlyMap.get(month);
+      const rev = Number(row?.revenue || 0);
+      const orders = Number(row?.paidOrders || 0);
+      return {
+        month,
+        label: `T${month}`,
+        year: selectedYear,
+        revenue: rev,
+        paidOrders: orders,
+        avgOrderValue: orders > 0 ? Math.round(rev / orders) : 0
+      };
+    });
+
+    let dailyRevenue = [];
+    if (isMonthlyFilter) {
+      const [dailyRows] = await pool.execute(
+        `SELECT DATE_FORMAT(${paidAtExpr}, '%Y-%m-%d') AS day,
+                DAY(${paidAtExpr}) AS dayOfMonth,
+                COALESCE(SUM(o.amount), 0) AS revenue,
+                COUNT(*) AS paidOrders
+         FROM orders o
+         JOIN events e ON e.id = o.event_id
+         WHERE o.status = 'PAID'
+           AND YEAR(${paidAtExpr}) = ?
+           AND MONTH(${paidAtExpr}) = ?${scopedFilter}
+         GROUP BY DATE_FORMAT(${paidAtExpr}, '%Y-%m-%d'), DAY(${paidAtExpr})
+         ORDER BY dayOfMonth ASC`,
+        [selectedYear, selectedMonth, ...scopedParams]
+      );
+      const dailyMap = new Map(dailyRows.map(r => [Number(r.dayOfMonth), r]));
+      const daysInMonth = new Date(Date.UTC(selectedYear, selectedMonth, 0)).getUTCDate();
+      dailyRevenue = Array.from({ length: daysInMonth }, (_, idx) => {
+        const dayOfMonth = idx + 1;
+        const dd = String(dayOfMonth).padStart(2, '0');
+        const mm = String(selectedMonth).padStart(2, '0');
+        const row = dailyMap.get(dayOfMonth);
+        return {
+          day: `${selectedYear}-${mm}-${dd}`,
+          dayOfMonth,
+          revenue: Number(row?.revenue || 0),
+          paidOrders: Number(row?.paidOrders || 0)
+        };
+      });
+    }
+
+    const [eventSummaryRows] = await pool.execute(
+      `SELECT e.id AS eventId,
+              e.title AS title,
+              e.location AS location,
+              e.status AS status,
+              COALESCE(SUM(CASE WHEN ${currentPeriodSql} THEN o.amount ELSE 0 END), 0) AS revenue,
+              COALESCE(SUM(CASE WHEN ${currentPeriodSql} THEN 1 ELSE 0 END), 0) AS paidOrders
+       FROM events e
+       LEFT JOIN orders o ON o.event_id = e.id AND o.status = 'PAID'
+       WHERE 1 = 1${organizerFilter}
+       GROUP BY e.id, e.title, e.location, e.status
+       ORDER BY revenue DESC, e.title ASC`,
+      [...currentPeriodParams, ...currentPeriodParams, ...organizerParams]
+    );
+
+    const [eventMonthlyRows] = await pool.execute(
+      `SELECT e.id AS eventId,
+              e.location AS location,
+              MONTH(${paidAtExpr}) AS month,
+              COALESCE(SUM(o.amount), 0) AS revenue,
+              COUNT(*) AS paidOrders
+       FROM orders o
+       JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'
+         AND YEAR(${paidAtExpr}) = ?${organizerFilter}
+       GROUP BY e.id, e.location, MONTH(${paidAtExpr})
+       ORDER BY month ASC`,
+      [selectedYear, ...organizerParams]
+    );
+
+    const [eventYearlyRows] = await pool.execute(
+      `SELECT e.id AS eventId,
+              e.location AS location,
+              YEAR(${paidAtExpr}) AS year,
+              COALESCE(SUM(o.amount), 0) AS revenue,
+              COUNT(*) AS paidOrders
+       FROM orders o
+       JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'${organizerFilter}
+       GROUP BY e.id, e.location, YEAR(${paidAtExpr})
+       ORDER BY year ASC`,
+      organizerParams
+    );
+
+    const eventMonthlyIndex = new Map();
+    const venueMonthlyIndex = new Map();
+    for (const row of eventMonthlyRows) {
+      const m = Number(row.month);
+      const rev = Number(row.revenue || 0);
+      const orders = Number(row.paidOrders || 0);
+      const loc = normalizeVenueLocation(row.location);
+
+      if (!eventMonthlyIndex.has(row.eventId)) eventMonthlyIndex.set(row.eventId, new Map());
+      eventMonthlyIndex.get(row.eventId).set(m, { revenue: rev, paidOrders: orders });
+
+      if (!venueMonthlyIndex.has(loc)) venueMonthlyIndex.set(loc, new Map());
+      const prevVenueMonth = venueMonthlyIndex.get(loc).get(m) || { revenue: 0, paidOrders: 0 };
+      venueMonthlyIndex.get(loc).set(m, {
+        revenue: prevVenueMonth.revenue + rev,
+        paidOrders: prevVenueMonth.paidOrders + orders
+      });
+    }
+
+    const eventYearlyIndex = new Map();
+    const venueYearlyIndex = new Map();
+    for (const row of eventYearlyRows) {
+      const y = Number(row.year);
+      const rev = Number(row.revenue || 0);
+      const orders = Number(row.paidOrders || 0);
+      const loc = normalizeVenueLocation(row.location);
+
+      if (!eventYearlyIndex.has(row.eventId)) eventYearlyIndex.set(row.eventId, new Map());
+      eventYearlyIndex.get(row.eventId).set(y, { revenue: rev, paidOrders: orders });
+
+      if (!venueYearlyIndex.has(loc)) venueYearlyIndex.set(loc, new Map());
+      const prevVenueYear = venueYearlyIndex.get(loc).get(y) || { revenue: 0, paidOrders: 0 };
+      venueYearlyIndex.get(loc).set(y, {
+        revenue: prevVenueYear.revenue + rev,
+        paidOrders: prevVenueYear.paidOrders + orders
+      });
+    }
+
+    const buildMonthlyBreakdown = (monthMap) =>
+      Array.from({ length: 12 }, (_, idx) => {
+        const month = idx + 1;
+        const entry = monthMap?.get(month);
+        const rev = Number(entry?.revenue || 0);
+        const orders = Number(entry?.paidOrders || 0);
+        return {
+          month,
+          label: `T${month}`,
+          year: selectedYear,
+          revenue: rev,
+          paidOrders: orders,
+          avgOrderValue: orders > 0 ? Math.round(rev / orders) : 0
+        };
+      });
+
+    const buildYearlyBreakdown = (yearMap) =>
+      sortedYearsAsc.map(year => {
+        const entry = yearMap?.get(year);
+        const rev = Number(entry?.revenue || 0);
+        const orders = Number(entry?.paidOrders || 0);
+        return {
+          year,
+          revenue: rev,
+          paidOrders: orders,
+          avgOrderValue: orders > 0 ? Math.round(rev / orders) : 0
+        };
+      });
+
+    const venueMap = new Map();
+    let allVenuesPeriodRevenue = 0;
+    for (const row of eventSummaryRows) {
+      const loc = normalizeVenueLocation(row.location);
+      const rev = Number(row.revenue || 0);
+      const orders = Number(row.paidOrders || 0);
+      allVenuesPeriodRevenue += rev;
+      if (!venueMap.has(loc)) {
+        venueMap.set(loc, { location: loc, revenue: 0, paidOrders: 0, eventCount: 0 });
+      }
+      const acc = venueMap.get(loc);
+      acc.revenue += rev;
+      acc.paidOrders += orders;
+      acc.eventCount += 1;
+    }
+
+    const venueRevenue = [...venueMap.values()]
+      .sort((a, b) => (b.revenue - a.revenue) || a.location.localeCompare(b.location))
+      .map(v => ({
+        location: v.location,
+        revenue: v.revenue,
+        paidOrders: v.paidOrders,
+        eventCount: v.eventCount,
+        sharePercent: roundPercent(v.revenue, allVenuesPeriodRevenue),
+        avgOrderValue: v.paidOrders > 0 ? Math.round(v.revenue / v.paidOrders) : 0,
+        monthlyBreakdown: buildMonthlyBreakdown(venueMonthlyIndex.get(v.location)),
+        yearlyBreakdown: buildYearlyBreakdown(venueYearlyIndex.get(v.location))
+      }));
+
+    const scopedEventRows = selectedLocation
+      ? eventSummaryRows.filter(row => normalizeVenueLocation(row.location) === selectedLocation)
+      : eventSummaryRows;
+
+    const eventRevenue = scopedEventRows.map(row => {
+      const rev = Number(row.revenue || 0);
+      const orders = Number(row.paidOrders || 0);
+      return {
+        eventId: row.eventId,
+        title: row.title,
+        location: normalizeVenueLocation(row.location),
+        status: row.status || 'UPCOMING',
+        revenue: rev,
+        paidOrders: orders,
+        sharePercent: roundPercent(rev, totalRevenue),
+        avgOrderValue: orders > 0 ? Math.round(rev / orders) : 0,
+        monthlyBreakdown: buildMonthlyBreakdown(eventMonthlyIndex.get(row.eventId)),
+        yearlyBreakdown: buildYearlyBreakdown(eventYearlyIndex.get(row.eventId))
+      };
+    });
+
+    const [zoneRows] = await pool.execute(
+      `SELECT COALESCE(NULLIF(TRIM(o.seat_zone), ''), 'STANDARD') AS zone,
+              COALESCE(SUM(o.amount), 0) AS revenue,
+              COUNT(*) AS paidOrders
+       FROM orders o
+       JOIN events e ON e.id = o.event_id
+       WHERE o.status = 'PAID'
+         AND ${currentPeriodSql}${scopedFilter}
+       GROUP BY COALESCE(NULLIF(TRIM(o.seat_zone), ''), 'STANDARD')
+       ORDER BY revenue DESC, zone ASC`,
+      [...currentPeriodParams, ...scopedParams]
+    );
+    const zoneRevenue = zoneRows.map(row => {
+      const rev = Number(row.revenue || 0);
+      return {
+        zone: row.zone,
+        revenue: rev,
+        paidOrders: Number(row.paidOrders || 0),
+        sharePercent: roundPercent(rev, totalRevenue)
+      };
+    });
+
+    const topVenue = venueRevenue.find(v => v.revenue > 0) || null;
+    const topEvent = eventRevenue.find(ev => ev.revenue > 0) || null;
+
+    res.json({
+      success: true,
+      data: {
+        selectedYear,
+        selectedMonth,
+        selectedLocation,
+        currentYear,
+        currentMonth,
+        availableYears,
+        overview: {
+          totalRevenue,
+          paidOrders,
+          ticketsSold: paidOrders,
+          avgOrderValue: paidOrders > 0 ? Math.round(totalRevenue / paidOrders) : 0,
+          allTimeRevenue: Number(ov.allTimeRevenue || 0),
+          allTimeOrders: Number(ov.allTimeOrders || 0),
+          previousPeriodRevenue,
+          previousPeriodOrders,
+          growthPercent,
+          bestVenue: topVenue ? {
+            location: topVenue.location,
+            revenue: topVenue.revenue,
+            paidOrders: topVenue.paidOrders
+          } : null,
+          bestEvent: topEvent ? {
+            eventId: topEvent.eventId,
+            title: topEvent.title,
+            location: topEvent.location,
+            revenue: topEvent.revenue,
+            paidOrders: topEvent.paidOrders
+          } : null
+        },
+        yearlyRevenue,
+        monthlyRevenue,
+        dailyRevenue,
+        venueRevenue,
+        eventRevenue,
+        zoneRevenue
+      }
+    });
+  } catch (error) {
+    console.error('[Events] Organizer revenue analytics error:', error);
     res.status(500).json({ success: false, error: 'Internal server error.' });
   }
 });
