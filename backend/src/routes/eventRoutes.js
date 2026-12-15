@@ -7,11 +7,70 @@ import { logSecurityEvent } from '../services/auditService.js';
 import {
   ZONE_TIERS,
   MAX_ACTIVE_TICKETS_PER_EVENT,
+  MAX_STADIUM_SEATS,
+  FIXED_VENUE_LOCATION,
   computeTierPrice,
-  parseTicketSeat
+  computeEffectiveCapacity,
+  parseTicketSeat,
+  parseZonePrices,
+  resolveZonePrice,
+  validateAndNormalizeZonePrices
 } from '../config/ticketTiers.js';
 
 const router = express.Router();
+
+export async function ensureEventColumns() {
+  try {
+    await pool.execute('ALTER TABLE events ADD COLUMN zone_prices TEXT NULL');
+  } catch (err) {
+    if (err.code !== 'ER_DUP_FIELDNAME' && err.errno !== 1060) {
+      console.warn('[Events] Event column migration warning:', err.message);
+    }
+  }
+
+  // Chuẩn hóa dữ liệu cũ nếu sự kiện có total_tickets / available_tickets vượt quá sức chứa sân (416 ghế)
+  try {
+    await pool.execute(
+      `UPDATE events e
+       SET total_tickets = LEAST(total_tickets, ?),
+           available_tickets = GREATEST(0, LEAST(
+             available_tickets,
+             LEAST(total_tickets, ?) - (
+               (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status IN ('ACTIVE', 'USED'))
+               + (SELECT COUNT(*) FROM orders o WHERE o.event_id = e.id AND o.status = 'PENDING' AND o.expires_at > NOW())
+             )
+           ))
+       WHERE total_tickets > ? OR available_tickets > ?`,
+      [MAX_STADIUM_SEATS, MAX_STADIUM_SEATS, MAX_STADIUM_SEATS, MAX_STADIUM_SEATS]
+    );
+  } catch (err) {
+    console.warn('[Events] Capacity normalization warning:', err.message);
+  }
+
+  // Đồng bộ toàn bộ sự kiện về 1 sân cố định duy nhất khớp mô hình 3D 416 ghế
+  try {
+    await pool.execute(
+      `UPDATE events SET location = ? WHERE location IS NULL OR location <> ?`,
+      [FIXED_VENUE_LOCATION, FIXED_VENUE_LOCATION]
+    );
+  } catch (err) {
+    console.warn('[Events] Fixed location normalization warning:', err.message);
+  }
+}
+
+function withParsedZonePrices(eventRow) {
+  if (!eventRow) return eventRow;
+  const occupiedCount = Number(eventRow.occupied_count || 0);
+  const effectiveCap = computeEffectiveCapacity(eventRow, occupiedCount);
+  const { occupied_count: _ignored, ...rest } = eventRow;
+  return {
+    ...rest,
+    total_tickets: effectiveCap.totalTickets,
+    available_tickets: effectiveCap.availableTickets,
+    max_stadium_seats: MAX_STADIUM_SEATS,
+    zone_prices: parseZonePrices(eventRow.zone_prices)
+  };
+}
 
 function parseOptionalInt(value, min, max) {
   if (value === undefined || value === null || value === '' || String(value).toUpperCase() === 'ALL') {
@@ -41,8 +100,12 @@ router.get('/', async (req, res) => {
   try {
     const [events] = await pool.execute(`
       SELECT e.id, e.title, e.description, e.location, e.start_time, e.end_time,
-             e.total_tickets, e.available_tickets, e.ticket_price, e.status, e.created_at,
-             u.full_name as organizer_name
+             e.total_tickets, e.available_tickets, e.ticket_price, e.zone_prices, e.status, e.created_at,
+             u.full_name as organizer_name,
+             (
+               (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status IN ('ACTIVE', 'USED'))
+               + (SELECT COUNT(*) FROM orders o WHERE o.event_id = e.id AND o.status = 'PENDING' AND o.expires_at > NOW())
+             ) AS occupied_count
       FROM events e
       LEFT JOIN users u ON e.organizer_id = u.id
       ORDER BY e.start_time ASC
@@ -50,7 +113,7 @@ router.get('/', async (req, res) => {
 
     res.json({
       success: true,
-      data: events
+      data: events.map(withParsedZonePrices)
     });
   } catch (error) {
     console.error('[Events] Fetch error:', error);
@@ -131,9 +194,13 @@ router.get('/organizer/dashboard', authenticateToken, authorizeRoles('ORGANIZER'
     ) : [[{ securityAlerts: 0 }]];
     const [events] = await pool.execute(
       `SELECT e.id, e.title, e.location, e.start_time, e.total_tickets, e.available_tickets,
-              e.ticket_price, e.status,
+              e.ticket_price, e.zone_prices, e.status,
               (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id) as issued_count,
-              (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status = 'USED') as used_count
+              (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status = 'USED') as used_count,
+              (
+                (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status IN ('ACTIVE', 'USED'))
+                + (SELECT COUNT(*) FROM orders o WHERE o.event_id = e.id AND o.status = 'PENDING' AND o.expires_at > NOW())
+              ) AS occupied_count
        FROM events e
        WHERE 1 = 1${organizerFilter}
        ORDER BY e.start_time ASC`,
@@ -177,7 +244,7 @@ router.get('/organizer/dashboard', authenticateToken, authorizeRoles('ORGANIZER'
         },
         eventRevenue,
         dailyRevenue,
-        events,
+        events: events.map(withParsedZonePrices),
         recentTickets: maskedTickets
       }
     });
@@ -633,6 +700,95 @@ router.put('/:id/status', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN'
 });
 
 /**
+ * Cập nhật bảng giá vé theo từng khu vực/hạng vé hoặc giá gốc (RBAC: ORGANIZER, ADMIN)
+ * PUT /api/events/:id/pricing
+ */
+router.put('/:id/pricing', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN'), async (req, res) => {
+  const { id } = req.params;
+  const { ticketPrice, zonePrices } = req.body || {};
+  const { ip, userAgent } = getClientInfo(req);
+
+  const parsedZonesResult = validateAndNormalizeZonePrices(zonePrices);
+  if (!parsedZonesResult.ok) {
+    return res.status(400).json({ success: false, error: parsedZonesResult.error });
+  }
+
+  let explicitBasePrice = null;
+  if (ticketPrice !== undefined && ticketPrice !== null && ticketPrice !== '') {
+    const num = Number(ticketPrice);
+    if (!Number.isFinite(num) || num <= 0) {
+      return res.status(400).json({ success: false, error: 'Giá vé gốc phải lớn hơn 0.' });
+    }
+    explicitBasePrice = Math.round(num);
+  }
+
+  const normalizedZonePrices = parsedZonesResult.zonePrices;
+  if (explicitBasePrice === null && !normalizedZonePrices) {
+    return res.status(400).json({
+      success: false,
+      error: 'Vui lòng cung cấp giá gốc hoặc bảng giá riêng cho ít nhất một khu vực.'
+    });
+  }
+
+  try {
+    const [existingRows] = await pool.execute(
+      'SELECT id, organizer_id, ticket_price, zone_prices FROM events WHERE id = ?',
+      [id]
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Event not found.' });
+    }
+
+    const existing = existingRows[0];
+    if (req.user.role !== 'ADMIN' && existing.organizer_id !== req.user.id) {
+      return res.status(403).json({ success: false, error: 'Bạn không có quyền chỉnh giá sự kiện này.' });
+    }
+
+    const nextBasePrice = explicitBasePrice !== null
+      ? explicitBasePrice
+      : (normalizedZonePrices['PREM-S'] || Math.min(...Object.values(normalizedZonePrices)));
+    const serializedZonePrices = normalizedZonePrices ? JSON.stringify(normalizedZonePrices) : null;
+
+    await pool.execute(
+      'UPDATE events SET ticket_price = ?, zone_prices = ? WHERE id = ?',
+      [nextBasePrice, serializedZonePrices, id]
+    );
+
+    await logSecurityEvent({
+      userId: req.user.id,
+      action: 'EVENT_PRICING_UPDATED',
+      severity: 'INFO',
+      ipAddress: ip,
+      userAgent,
+      details: { eventId: id, ticketPrice: nextBasePrice, zonePrices: normalizedZonePrices }
+    });
+
+    const updatedEvent = { ticket_price: nextBasePrice, zone_prices: normalizedZonePrices };
+    const zones = ZONE_TIERS.map(tier => ({
+      code: tier.code,
+      name: tier.name,
+      multiplier: tier.multiplier,
+      price: resolveZonePrice(updatedEvent, tier),
+      isCustomPrice: Boolean(normalizedZonePrices && normalizedZonePrices[tier.code])
+    }));
+
+    res.json({
+      success: true,
+      message: 'Đã cập nhật bảng giá sự kiện thành công.',
+      data: {
+        eventId: id,
+        ticketPrice: nextBasePrice,
+        zonePrices: normalizedZonePrices,
+        zones
+      }
+    });
+  } catch (error) {
+    console.error('[Events] Update pricing error:', error);
+    res.status(500).json({ success: false, error: 'Internal server error.' });
+  }
+});
+
+/**
  * Lấy ngữ cảnh đặt vé & sơ đồ ghế thời gian thực (6 Zone Tiers + ghế đã bán/đang giữ + hạn mức X/6)
  * GET /api/events/:id/booking-context
  */
@@ -717,6 +873,14 @@ router.get('/:id/booking-context', async (req, res) => {
       userPendingOrders = Number(ordCnt[0]?.cnt || 0);
     }
 
+    const totalOccupied = Math.max(soldSet.size + heldSet.size, ticketRows.length + pendingOrderRows.length);
+    const effectiveCap = computeEffectiveCapacity(event, totalOccupied);
+    const eventForResponse = withParsedZonePrices({
+      ...event,
+      occupied_count: totalOccupied
+    });
+
+    const customZonePrices = parseZonePrices(event.zone_prices);
     const zones = ZONE_TIERS.map(tier => {
       const { seatNumbers } = tier;
       let takenInZone = 0;
@@ -726,14 +890,16 @@ router.get('/:id/booking-context', async (req, res) => {
           takenInZone++;
         }
       }
+      const zoneRemaining = Math.max(0, seatNumbers.length - takenInZone);
       return {
         code: tier.code,
         name: tier.name,
         multiplier: tier.multiplier,
-        price: computeTierPrice(event.ticket_price, tier.multiplier),
+        price: resolveZonePrice(event, tier),
+        isCustomPrice: Boolean(customZonePrices && customZonePrices[tier.code]),
         perks: tier.perks,
         totalSeats: seatNumbers.length,
-        availableSeats: Math.max(0, seatNumbers.length - takenInZone),
+        availableSeats: Math.min(zoneRemaining, effectiveCap.availableTickets),
         seatNumbers
       };
     });
@@ -741,7 +907,8 @@ router.get('/:id/booking-context', async (req, res) => {
     res.json({
       success: true,
       data: {
-        event,
+        event: eventForResponse,
+        maxStadiumSeats: MAX_STADIUM_SEATS,
         maxTicketsPerEvent: MAX_ACTIVE_TICKETS_PER_EVENT,
         userActiveTickets,
         userPendingOrders,
@@ -764,7 +931,11 @@ router.get('/:id', async (req, res) => {
   const { id } = req.params;
   try {
     const [rows] = await pool.execute(
-      `SELECT e.*, u.full_name as organizer_name, u.email as organizer_email
+      `SELECT e.*, u.full_name as organizer_name, u.email as organizer_email,
+              (
+                (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status IN ('ACTIVE', 'USED'))
+                + (SELECT COUNT(*) FROM orders o WHERE o.event_id = e.id AND o.status = 'PENDING' AND o.expires_at > NOW())
+              ) AS occupied_count
        FROM events e
        LEFT JOIN users u ON e.organizer_id = u.id
        WHERE e.id = ?`,
@@ -777,7 +948,7 @@ router.get('/:id', async (req, res) => {
 
     res.json({
       success: true,
-      data: rows[0]
+      data: withParsedZonePrices(rows[0])
     });
   } catch (error) {
     console.error('[Events] Get event error:', error);
@@ -789,22 +960,42 @@ router.get('/:id', async (req, res) => {
  * Tạo sự kiện mới (Chỉ dành cho ORGANIZER hoặc ADMIN)
  */
 router.post('/', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN'), async (req, res) => {
-  const { title, description, location, startTime, endTime, totalTickets, ticketPrice } = req.body;
+  const { title, description, startTime, endTime, totalTickets, ticketPrice, zonePrices } = req.body;
   const { ip, userAgent } = getClientInfo(req);
 
-  if (!title || !location || !startTime || !endTime) {
-    return res.status(400).json({ success: false, error: 'Title, location, startTime and endTime are required.' });
+  if (!title || !startTime || !endTime) {
+    return res.status(400).json({ success: false, error: 'Title, startTime and endTime are required.' });
   }
+  const fixedLocation = FIXED_VENUE_LOCATION;
+
+  const parsedZonesResult = validateAndNormalizeZonePrices(zonePrices);
+  if (!parsedZonesResult.ok) {
+    return res.status(400).json({ success: false, error: parsedZonesResult.error });
+  }
+  const normalizedZonePrices = parsedZonesResult.zonePrices;
 
   const eventId = uuidv4();
-  const ticketCount = parseInt(totalTickets) || 100;
-  const price = parseFloat(ticketPrice) || 0.00;
+  const rawTickets = totalTickets === undefined || totalTickets === null || totalTickets === ''
+    ? 100
+    : Number(totalTickets);
+  if (!Number.isInteger(rawTickets) || rawTickets < 1 || rawTickets > MAX_STADIUM_SEATS) {
+    return res.status(400).json({
+      success: false,
+      error: `Tổng số vé phải từ 1 đến ${MAX_STADIUM_SEATS} (sức chứa tối đa của sân).`
+    });
+  }
+  const ticketCount = rawTickets;
+  const rawPrice = parseFloat(ticketPrice);
+  const price = Number.isFinite(rawPrice) && rawPrice > 0
+    ? Math.round(rawPrice)
+    : (normalizedZonePrices ? (normalizedZonePrices['PREM-S'] || Math.min(...Object.values(normalizedZonePrices))) : 0.00);
+  const serializedZonePrices = normalizedZonePrices ? JSON.stringify(normalizedZonePrices) : null;
 
   try {
     await pool.execute(
-      `INSERT INTO events (id, title, description, location, start_time, end_time, organizer_id, total_tickets, available_tickets, ticket_price)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [eventId, title, description || '', location, new Date(startTime), new Date(endTime), req.user.id, ticketCount, ticketCount, price]
+      `INSERT INTO events (id, title, description, location, start_time, end_time, organizer_id, total_tickets, available_tickets, ticket_price, zone_prices)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [eventId, title, description || '', fixedLocation, new Date(startTime), new Date(endTime), req.user.id, ticketCount, ticketCount, price, serializedZonePrices]
     );
 
     await logSecurityEvent({
@@ -813,13 +1004,13 @@ router.post('/', authenticateToken, authorizeRoles('ORGANIZER', 'ADMIN'), async 
       severity: 'INFO',
       ipAddress: ip,
       userAgent,
-      details: { eventId, title, totalTickets: ticketCount, price }
+      details: { eventId, title, location: fixedLocation, totalTickets: ticketCount, price, zonePrices: normalizedZonePrices }
     });
 
     res.status(201).json({
       success: true,
       message: 'Event created successfully.',
-      data: { eventId, title, totalTickets: ticketCount }
+      data: { eventId, title, location: fixedLocation, totalTickets: ticketCount, ticketPrice: price, zonePrices: normalizedZonePrices }
     });
   } catch (error) {
     console.error('[Events] Create event error:', error);

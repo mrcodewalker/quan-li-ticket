@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { pool } from './config/db.js';
+import { FIXED_VENUE_LOCATION } from './config/ticketTiers.js';
 import {
   ensureKeysLoaded,
   signPayload,
@@ -89,37 +90,37 @@ async function seedData() {
       {
         title: 'Anh Trai Vượt Ngàn Chông Gai Concert - D-5',
         description: '[ÂM NHẠC] Đêm nhạc hội quy tụ 33 Anh Tài với sân khấu 360 độ, hệ thống vé ký số ECDSA chống phe vé và định danh phần cứng.',
-        location: 'Vinhomes Ocean Park 3, Hà Nội',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-11-28 19:30:00',
         endTime: '2026-11-28 23:45:00',
-        totalTickets: 800,
-        availableTickets: 642,
+        totalTickets: 416,
+        availableTickets: 342,
         ticketPrice: 2000.00
       },
       {
         title: 'Anh Trai "Say Hi" Live Concert - Đêm Vũ Đạo Số',
         description: '[ÂM NHẠC] Đại nhạc hội thần tượng thế hệ mới tích hợp vòng tay NFC HCE và mã QR động TOTP xoay vòng 30 giây.',
-        location: 'SVĐ Quốc gia Mỹ Đình, Hà Nội',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-12-05 19:00:00',
         endTime: '2026-12-05 23:30:00',
-        totalTickets: 1000,
-        availableTickets: 785,
+        totalTickets: 416,
+        availableTickets: 385,
         ticketPrice: 2000.00
       },
       {
         title: 'SecureFest 2026 - Cyber Security Summit & Concert',
         description: '[AN TOÀN TT] Sự kiện âm nhạc EDM và hội thảo An toàn thông tin kết hợp hệ thống vé Zero-Trust chống giả mạo.',
-        location: 'Trung tâm Hội nghị Quốc gia (NCC), Hà Nội',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-11-25 19:00:00',
         endTime: '2026-11-25 23:00:00',
-        totalTickets: 500,
-        availableTickets: 468,
+        totalTickets: 400,
+        availableTickets: 368,
         ticketPrice: 2000.00
       },
       {
         title: 'Hội nghị An toàn & Bảo mật Phần mềm KMA 2026',
         description: '[AN TOÀN TT] Chuyên đề bảo mật ứng dụng di động, AndroidKeyStore StrongBox TEE, chống dịch ngược RASP và NFC HCE.',
-        location: 'Học viện Kỹ thuật Mật mã, Hà Nội',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-12-01 08:30:00',
         endTime: '2026-12-01 17:00:00',
         totalTickets: 300,
@@ -129,37 +130,37 @@ async function seedData() {
       {
         title: 'Hà Anh Tuấn Live Concert: Chân Trời Rực Rỡ',
         description: '[LIVE SHOW] Đêm nhạc giao hưởng thính phòng đặc biệt, áp dụng kiểm soát vé định danh chống đầu cơ chợ đen.',
-        location: 'Nhà hát Hồ Gươm, Hoàn Kiếm, Hà Nội',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-12-12 20:00:00',
         endTime: '2026-12-12 23:15:00',
-        totalTickets: 450,
+        totalTickets: 416,
         availableTickets: 310,
         ticketPrice: 2000.00
       },
       {
         title: 'Đen Vâu - Show Của Đen: Đồng Âm Hội Ngộ',
         description: '[ÂM NHẠC] Live concert kỷ niệm hành trình Hip-hop & Indie cùng cộng đồng Đồng Âm, bảo mật vé bằng chữ ký số P-256.',
-        location: 'Cung Điền kinh Mỹ Đình, Hà Nội',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-12-19 19:30:00',
         endTime: '2026-12-19 23:00:00',
-        totalTickets: 600,
-        availableTickets: 512,
+        totalTickets: 416,
+        availableTickets: 352,
         ticketPrice: 2000.00
       },
       {
         title: 'VCT Pacific Stage 2 Finals - Valorant Esports',
         description: '[ESPORTS] Chung kết giải đấu Thể thao Điện tử Valorant khu vực Châu Á - Thái Bình Dương với vé điện tử chống bot.',
-        location: 'Nhà thi đấu Phú Thọ, Quận 11, TP.HCM',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-12-22 14:00:00',
         endTime: '2026-12-22 21:00:00',
-        totalTickets: 750,
-        availableTickets: 590,
+        totalTickets: 416,
+        availableTickets: 390,
         ticketPrice: 2000.00
       },
       {
         title: 'Google I/O Extended Hanoi & Cloud Security Day',
         description: '[CÔNG NGHỆ] Ngày hội lập trình viên Android, AI, Cloud Native & Bảo mật API Zero-Trust năm 2026.',
-        location: 'Keangnam Landmark 72, Phạm Hùng, Hà Nội',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-12-15 08:30:00',
         endTime: '2026-12-15 17:30:00',
         totalTickets: 400,
@@ -169,21 +170,21 @@ async function seedData() {
       {
         title: 'GENfest 2026 - Multi-Sensory Music Festival',
         description: '[LỄ HỘI] Lễ hội âm nhạc đa giác quan quy tụ dàn nghệ sĩ Quốc tế và Indie Việt Nam, thanh toán Napas 247 tự động.',
-        location: 'The Global City, TP. Thủ Đức, TP.HCM',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-12-26 16:00:00',
         endTime: '2026-12-26 23:59:00',
-        totalTickets: 1200,
-        availableTickets: 920,
+        totalTickets: 416,
+        availableTickets: 320,
         ticketPrice: 2000.00
       },
       {
         title: 'Mỹ Tâm Live Concert: Tri Âm & Ánh Sáng',
         description: '[LIVE SHOW] Đêm nhạc cảm xúc với công nghệ ánh sáng Laser & vé điện tử chống chụp màn hình FLAG_SECURE.',
-        location: 'SVĐ Hàng Đẫy, Đống Đa, Hà Nội',
+        location: FIXED_VENUE_LOCATION,
         startTime: '2026-12-29 19:30:00',
         endTime: '2026-12-29 23:00:00',
-        totalTickets: 900,
-        availableTickets: 740,
+        totalTickets: 416,
+        availableTickets: 340,
         ticketPrice: 2000.00
       }
     ];

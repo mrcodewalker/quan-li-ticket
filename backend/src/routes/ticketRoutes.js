@@ -15,7 +15,7 @@ import {
 import { verifyCheckoutPass, cleanAndPromoteQueue } from '../services/queueService.js';
 import { logSecurityEvent } from '../services/auditService.js';
 import { createUserNotification } from '../services/notificationService.js';
-import { MAX_ACTIVE_TICKETS_PER_EVENT, parseTicketSeat } from '../config/ticketTiers.js';
+import { MAX_ACTIVE_TICKETS_PER_EVENT, MAX_STADIUM_SEATS, parseTicketSeat } from '../config/ticketTiers.js';
 
 const router = express.Router();
 
@@ -121,7 +121,7 @@ router.post(
       await conn.beginTransaction();
 
       const [eventRows] = await conn.execute(
-        'SELECT id, title, available_tickets, ticket_price, status FROM events WHERE id = ? FOR UPDATE',
+        'SELECT id, title, total_tickets, available_tickets, ticket_price, status FROM events WHERE id = ? FOR UPDATE',
         [eventId]
       );
 
@@ -139,6 +139,25 @@ router.post(
       if (event.available_tickets <= 0) {
         await conn.rollback();
         return res.status(400).json({ success: false, error: 'Tickets are sold out.' });
+      }
+
+      const [[occupiedTicketRow]] = await conn.execute(
+        `SELECT COUNT(*) AS cnt FROM tickets WHERE event_id = ? AND status IN ('ACTIVE', 'USED')`,
+        [eventId]
+      );
+      const [[occupiedOrderRow]] = await conn.execute(
+        `SELECT COUNT(*) AS cnt FROM orders WHERE event_id = ? AND status = 'PENDING' AND expires_at > NOW()`,
+        [eventId]
+      );
+      const occupiedTotal = Number(occupiedTicketRow?.cnt || 0) + Number(occupiedOrderRow?.cnt || 0);
+      const eventSeatCap = Math.min(Number(event.total_tickets || MAX_STADIUM_SEATS), MAX_STADIUM_SEATS);
+      if (occupiedTotal >= eventSeatCap) {
+        await conn.rollback();
+        return res.status(409).json({
+          success: false,
+          errorCode: 'STADIUM_CAPACITY_REACHED',
+          error: `Sự kiện đã đạt giới hạn sức chứa ${eventSeatCap} ghế của sân.`
+        });
       }
 
       const [userRows] = await conn.execute(

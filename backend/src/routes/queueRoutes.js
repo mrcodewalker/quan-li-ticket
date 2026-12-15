@@ -8,6 +8,7 @@ import {
   MAX_CONCURRENT_CHECKOUTS,
   CHECKOUT_TTL_SECONDS
 } from '../services/queueService.js';
+import { MAX_STADIUM_SEATS, computeEffectiveCapacity } from '../config/ticketTiers.js';
 
 const router = express.Router();
 const QUEUE_PASS_SECRET = process.env.QUEUE_PASS_SECRET || 'SecureTicket_QueuePassSecret_2026!#Key';
@@ -24,10 +25,30 @@ router.post('/join', authenticateToken, async (req, res) => {
   }
 
   try {
-    // 1. Kiểm tra sự kiện có tồn tại không
-    const [eventRows] = await pool.execute('SELECT id, title, available_tickets, status FROM events WHERE id = ?', [eventId]);
+    // 1. Kiểm tra sự kiện tồn tại, trạng thái mở bán & sức chứa thực tế còn lại
+    const [eventRows] = await pool.execute(
+      `SELECT e.id, e.title, e.total_tickets, e.available_tickets, e.status,
+              (
+                (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status IN ('ACTIVE', 'USED'))
+                + (SELECT COUNT(*) FROM orders o WHERE o.event_id = e.id AND o.status = 'PENDING' AND o.expires_at > NOW())
+              ) AS occupied_count
+       FROM events e
+       WHERE e.id = ?`,
+      [eventId]
+    );
     if (eventRows.length === 0) {
       return res.status(404).json({ success: false, error: 'Event not found.' });
+    }
+    const ev = eventRows[0];
+    if (ev.status !== 'UPCOMING' && ev.status !== 'ONGOING') {
+      return res.status(400).json({ success: false, error: 'Sự kiện hiện không còn mở bán vé.' });
+    }
+    const effectiveCap = computeEffectiveCapacity(ev, ev.occupied_count);
+    if (effectiveCap.availableTickets <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: `Sự kiện đã hết vé hoặc đạt trần ${MAX_STADIUM_SEATS} ghế của sân.`
+      });
     }
 
     // 2. Dọn dẹp các phiên quá hạn và đôn hàng đợi

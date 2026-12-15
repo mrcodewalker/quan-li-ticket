@@ -11,7 +11,7 @@ import { ensureTlsCredentials } from './services/tlsService.js';
 import { ensureNotificationsTable } from './services/notificationService.js';
 import { securityHeadersMiddleware } from './middlewares/securityMiddleware.js';
 import authRoutes, { ensureRefreshTokenTable } from './routes/authRoutes.js';
-import eventRoutes from './routes/eventRoutes.js';
+import eventRoutes, { ensureEventColumns } from './routes/eventRoutes.js';
 import ticketRoutes from './routes/ticketRoutes.js';
 import validationRoutes from './routes/validationRoutes.js';
 import cryptoRoutes from './routes/cryptoRoutes.js';
@@ -156,6 +156,7 @@ if (process.env.NODE_ENV !== 'test') {
       console.log('--- Starting SecureTicket Server (Hardened Phase 1-3) ---');
       await testDbConnection();
       await ensureRefreshTokenTable();
+      await ensureEventColumns();
       await ensureOrderColumns();
       await ensureNotificationsTable();
       await initializeKeys();

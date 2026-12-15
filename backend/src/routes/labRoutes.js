@@ -18,6 +18,7 @@ import {
   pullRecentSepayTransactions
 } from '../services/sepayService.js';
 import { v4 as uuidv4 } from 'uuid';
+import { MAX_STADIUM_SEATS, getZoneTier, parseTicketSeat, resolveZonePrice } from '../config/ticketTiers.js';
 
 const router = express.Router();
 
@@ -580,19 +581,45 @@ router.post('/create-sandbox-order', authenticateToken, async (req, res) => {
 
     await conn.beginTransaction();
     const [events] = await conn.execute(
-      `SELECT id, title, ticket_price, available_tickets FROM events
-       WHERE status IN ('UPCOMING', 'ONGOING') AND available_tickets > 0
-       ORDER BY ticket_price ASC, start_time ASC LIMIT 1 FOR UPDATE`
+      `SELECT e.id, e.title, e.ticket_price, e.zone_prices, e.total_tickets, e.available_tickets
+       FROM events e
+       WHERE e.status IN ('UPCOMING', 'ONGOING')
+         AND e.available_tickets > 0
+         AND (
+           (SELECT COUNT(*) FROM tickets t WHERE t.event_id = e.id AND t.status IN ('ACTIVE', 'USED'))
+           + (SELECT COUNT(*) FROM orders o WHERE o.event_id = e.id AND o.status = 'PENDING' AND o.expires_at > NOW())
+         ) < LEAST(e.total_tickets, ?)
+       ORDER BY e.ticket_price ASC, e.start_time ASC LIMIT 1 FOR UPDATE`,
+      [MAX_STADIUM_SEATS]
     );
     if (events.length === 0) {
       await conn.rollback();
-      return res.status(404).json({ success: false, error: 'Không có sự kiện đang mở bán để tạo đơn.' });
+      return res.status(404).json({ success: false, error: 'Không có sự kiện còn ghế trống để tạo đơn.' });
     }
     const ev = events[0];
+    const standardTier = getZoneTier('PREM-S');
+    const [soldRows] = await conn.execute(
+      `SELECT ticket_code FROM tickets WHERE event_id = ? AND status IN ('ACTIVE', 'USED') AND ticket_code LIKE ?`,
+      [ev.id, `${standardTier.code}%`]
+    );
+    const [heldRows] = await conn.execute(
+      `SELECT seat_number FROM orders WHERE event_id = ? AND status = 'PENDING' AND expires_at > NOW() AND seat_zone = ?`,
+      [ev.id, standardTier.code]
+    );
+    const takenSet = new Set(heldRows.map(r => String(r.seat_number)));
+    for (const row of soldRows) {
+      const parsed = parseTicketSeat(row.ticket_code);
+      if (parsed.seatZone === standardTier.code) takenSet.add(parsed.seatNumber);
+    }
+    const chosenSeat = standardTier.seatNumbers.find(s => !takenSet.has(s));
+    if (!chosenSeat) {
+      await conn.rollback();
+      return res.status(409).json({ success: false, error: 'Hạng vé tiêu chuẩn của sự kiện đã kín ghế.' });
+    }
     const orderId = uuidv4();
     const orderCode = await generateUniqueOrderCode(conn);
     const transferContent = `SECURE ${orderCode}`;
-    const amount = Number(ev.ticket_price || 2000);
+    const amount = resolveZonePrice(ev, standardTier);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
     const qrPayload = generateVietQrEmvco({
       bankBin: BANK_BIN,
@@ -610,8 +637,8 @@ router.post('/create-sandbox-order', authenticateToken, async (req, res) => {
       `INSERT INTO orders (
         id, order_code, event_id, user_id, amount, status, payment_method,
         qr_image_url, transfer_content, expires_at, seat_zone, seat_number, idempotency_key
-      ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'VIETQR', ?, ?, ?, 'GA', '18', ?)`,
-      [orderId, orderCode, ev.id, req.user.id, amount, qrImageUrl, transferContent, expiresAt, cleanIdem]
+      ) VALUES (?, ?, ?, ?, ?, 'PENDING', 'VIETQR', ?, ?, ?, ?, ?, ?)`,
+      [orderId, orderCode, ev.id, req.user.id, amount, qrImageUrl, transferContent, expiresAt, standardTier.code, chosenSeat, cleanIdem]
     );
     await conn.commit();
 

@@ -27,8 +27,9 @@ import {
 } from '../services/sepayService.js';
 import {
   MAX_ACTIVE_TICKETS_PER_EVENT,
+  MAX_STADIUM_SEATS,
   getZoneTier,
-  computeTierPrice,
+  resolveZonePrice,
   parseTicketSeat
 } from '../config/ticketTiers.js';
 
@@ -363,7 +364,7 @@ router.post('/create-vietqr', authenticateToken, createVietQrRateLimiter, async 
 
     // Khóa dòng event để kiểm tra vé và giá tiền
     const [eventRows] = await conn.execute(
-      'SELECT id, title, available_tickets, ticket_price, status FROM events WHERE id = ? FOR UPDATE',
+      'SELECT id, title, total_tickets, available_tickets, ticket_price, zone_prices, status FROM events WHERE id = ? FOR UPDATE',
       [eventId]
     );
 
@@ -394,6 +395,25 @@ router.post('/create-vietqr', authenticateToken, createVietQrRateLimiter, async 
     if (event.available_tickets <= 0) {
       await conn.rollback();
       return res.status(400).json({ success: false, error: 'Vé đã được bán hết.' });
+    }
+
+    const [[occupiedTicketRow]] = await conn.execute(
+      `SELECT COUNT(*) AS cnt FROM tickets WHERE event_id = ? AND status IN ('ACTIVE', 'USED')`,
+      [eventId]
+    );
+    const [[occupiedOrderRow]] = await conn.execute(
+      `SELECT COUNT(*) AS cnt FROM orders WHERE event_id = ? AND status = 'PENDING' AND expires_at > NOW()`,
+      [eventId]
+    );
+    const occupiedTotal = Number(occupiedTicketRow?.cnt || 0) + Number(occupiedOrderRow?.cnt || 0);
+    const eventSeatCap = Math.min(Number(event.total_tickets || MAX_STADIUM_SEATS), MAX_STADIUM_SEATS);
+    if (occupiedTotal >= eventSeatCap) {
+      await conn.rollback();
+      return res.status(409).json({
+        success: false,
+        errorCode: 'STADIUM_CAPACITY_REACHED',
+        error: `Sự kiện đã đạt tối đa ${eventSeatCap} ghế có thể mở bán trên sân.`
+      });
     }
 
     // Xác minh chữ ký phần cứng ECDSA P-256 trên chuỗi BUY:<eventId>:<clientNonce>:<timestamp>
@@ -516,7 +536,7 @@ router.post('/create-vietqr', authenticateToken, createVietQrRateLimiter, async 
     // Sinh mã đơn CSPRNG 8 ký tự Base32 (> 1.09 nghìn tỷ tổ hợp) + kiểm tra chống trùng DB
     const orderCode = await generateUniqueOrderCode(conn);
     const transferContent = `SECURE ${orderCode}`;
-    const amount = computeTierPrice(event.ticket_price, tier.multiplier);
+    const amount = resolveZonePrice(event, tier);
 
     // Thời hạn thanh toán: 5 phút
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);

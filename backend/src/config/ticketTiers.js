@@ -59,6 +59,105 @@ export function computeTierPrice(basePrice, multiplier) {
   return Math.round(raw / 100) * 100;
 }
 
+export const MAX_STADIUM_SEATS = ZONE_TIERS.reduce((sum, tier) => sum + tier.seatNumbers.length, 0);
+
+export const FIXED_VENUE_LOCATION = 'SVĐ SecureTicket Arena 360°, Hà Nội';
+
+/**
+ * Chuẩn hóa sức chứa & số vé còn lại thực tế theo cả hạn mức sự kiện và trần ghế của sân (416 ghế)
+ */
+export function computeEffectiveCapacity(event, occupiedCount = 0) {
+  const rawTotal = Math.max(0, Number(event?.total_tickets ?? event?.totalTickets ?? 0));
+  const rawAvailable = Math.max(0, Number(event?.available_tickets ?? event?.availableTickets ?? 0));
+  const occupied = Math.max(0, Number(occupiedCount || 0));
+  const totalTickets = Math.min(rawTotal, MAX_STADIUM_SEATS);
+  const seatsRemaining = Math.max(0, MAX_STADIUM_SEATS - occupied);
+  const availableTickets = Math.max(0, Math.min(rawAvailable, seatsRemaining, totalTickets));
+  return {
+    totalTickets,
+    availableTickets,
+    maxStadiumSeats: MAX_STADIUM_SEATS
+  };
+}
+
+const VALID_ZONE_CODES = new Set(ZONE_TIERS.map(t => t.code));
+
+/**
+ * Parse chuỗi JSON hoặc object `zone_prices` từ MySQL thành map { [zoneCode]: price } hợp lệ
+ */
+export function parseZonePrices(rawZonePrices) {
+  if (!rawZonePrices) return null;
+  let obj = rawZonePrices;
+  if (typeof rawZonePrices === 'string') {
+    const trimmed = rawZonePrices.trim();
+    if (!trimmed) return null;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+
+  const result = {};
+  for (const [rawCode, rawPrice] of Object.entries(obj)) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!VALID_ZONE_CODES.has(code)) continue;
+    const price = Number(rawPrice);
+    if (Number.isFinite(price) && price > 0) {
+      result[code] = Math.round(price);
+    }
+  }
+  return Object.keys(result).length > 0 ? result : null;
+}
+
+/**
+ * Trả về giá bán của 1 hạng vé/khu vực: ưu tiên giá chủ sân tự chỉnh (`zone_prices`),
+ * nếu chưa cấu hình riêng cho khu vực đó thì fallback về giá gốc * hệ số.
+ */
+export function resolveZonePrice(event, tierOrCode) {
+  const tier = typeof tierOrCode === 'string' ? getZoneTier(tierOrCode) : (tierOrCode || getZoneTier());
+  const customMap = parseZonePrices(event?.zone_prices ?? event?.zonePrices);
+  if (customMap && Number.isFinite(customMap[tier.code]) && customMap[tier.code] > 0) {
+    return customMap[tier.code];
+  }
+  return computeTierPrice(event?.ticket_price ?? event?.ticketPrice ?? 0, tier.multiplier);
+}
+
+/**
+ * Kiểm tra & chuẩn hóa payload `zonePrices` từ Organizer/Admin khi tạo hoặc cập nhật giá sự kiện
+ */
+export function validateAndNormalizeZonePrices(rawInput) {
+  if (rawInput === undefined || rawInput === null) {
+    return { ok: true, zonePrices: null };
+  }
+  if (typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    return { ok: false, error: 'zonePrices phải là object ánh xạ mã khu vực sang giá tiền (VND).' };
+  }
+  const entries = Object.entries(rawInput);
+  if (entries.length === 0) {
+    return { ok: true, zonePrices: null };
+  }
+
+  const normalized = {};
+  for (const [rawCode, rawVal] of entries) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!VALID_ZONE_CODES.has(code)) {
+      return { ok: false, error: `Mã khu vực '${rawCode}' không hợp lệ.` };
+    }
+    if (rawVal === null || rawVal === undefined || rawVal === '') continue;
+    const price = Number(rawVal);
+    if (!Number.isFinite(price) || price <= 0) {
+      return { ok: false, error: `Giá của khu vực ${code} phải lớn hơn 0.` };
+    }
+    normalized[code] = Math.round(price);
+  }
+  return {
+    ok: true,
+    zonePrices: Object.keys(normalized).length > 0 ? normalized : null
+  };
+}
+
 /**
  * Tách zone và seatNumber từ ticket_code dạng "VIP-A12-8F91" hoặc "PREM-S129-ABCD"
  */
