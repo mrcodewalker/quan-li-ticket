@@ -546,16 +546,18 @@ fun FrostedCapsuleBottomNav(
     modifier: Modifier = Modifier
 ) {
     val safeIndex = selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    val isCompact = items.size >= 5
+    val pillHeight = if (isCompact) 52.dp else 44.dp
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = if (isCompact) 14.dp else 20.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         BoxWithConstraints(
             modifier = Modifier
-                .widthIn(max = 380.dp)
+                .widthIn(max = if (isCompact) 420.dp else 380.dp)
                 .fillMaxWidth()
                 .shadow(
                     elevation = 14.dp,
@@ -584,7 +586,7 @@ fun FrostedCapsuleBottomNav(
                     modifier = Modifier
                         .offset(x = indicatorOffset)
                         .width(tabWidth)
-                        .height(44.dp)
+                        .height(pillHeight)
                         .clip(RoundedCornerShape(24.dp))
                         .background(PrimaryBlue)
                 )
@@ -614,59 +616,121 @@ fun FrostedCapsuleBottomNav(
                         label = "nav_tint"
                     )
 
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .graphicsLayer {
-                                scaleX = pressScale
-                                scaleY = pressScale
-                            }
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null
-                            ) { onSelect(index) }
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = item.label,
-                            tint = tint,
+                    if (isCompact) {
+                        Column(
                             modifier = Modifier
-                                .size(19.dp)
+                                .weight(1f)
+                                .height(pillHeight)
                                 .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
+                                    scaleX = pressScale
+                                    scaleY = pressScale
                                 }
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = item.label,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = tint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (item.badgeCount > 0) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) Color.White else TextDark)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = item.badgeCount.toString(),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isSelected) PrimaryBlue else Color.White,
-                                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null
+                                ) { onSelect(index) }
+                                .padding(horizontal = 4.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                Icon(
+                                    imageVector = item.icon,
+                                    contentDescription = item.label,
+                                    tint = tint,
+                                    modifier = Modifier
+                                        .padding(horizontal = 6.dp)
+                                        .size(18.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
                                 )
+                                if (item.badgeCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = 2.dp, y = (-3).dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isSelected) Color.White else DangerFg)
+                                            .padding(horizontal = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (item.badgeCount > 99) "99+" else item.badgeCount.toString(),
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isSelected) PrimaryBlue else Color.White,
+                                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = item.label,
+                                fontSize = 10.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = tint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(pillHeight)
+                                .graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                }
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null
+                                ) { onSelect(index) }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.label,
+                                tint = tint,
+                                modifier = Modifier
+                                    .size(19.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = item.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = tint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.badgeCount > 0) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) Color.White else TextDark)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = item.badgeCount.toString(),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isSelected) PrimaryBlue else Color.White,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                }
                             }
                         }
                     }

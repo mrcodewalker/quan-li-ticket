@@ -53,6 +53,15 @@ import com.example.quan_ly_ticket.ui.theme.*
 import kotlinx.coroutines.launch
 import java.text.DecimalFormat
 
+private enum class OrgPortalTab(val label: String, val icon: ImageVector) {
+    EVENTS("Sự kiện", Icons.Default.Event),
+    ANALYTICS("Thống kê", Icons.Default.BarChart),
+    TICKETS("Vé", Icons.Default.ConfirmationNumber),
+    RECON("Đối soát", Icons.Default.AccountBalanceWallet),
+    STAFF("Nhân sự", Icons.Default.SupervisorAccount),
+    SIEM("SIEM", Icons.Default.Shield)
+}
+
 /**
  * Cổng Quản Trị Phân Tầng cho Ban Tổ Chức (ORGANIZER) & Quản Trị Hệ Thống (ADMIN):
  * - Tự động nhận diện role hiện tại để hiển thị giao diện phân quyền riêng biệt:
@@ -85,9 +94,17 @@ fun OrganizerDashboardScreen(
     val roleAccent = if (isAdmin) PurpleAccent else PrimaryBlue
     val roleDark = if (isAdmin) PurpleDark else PrimaryNavy
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0=Sự kiện, 1=Vé, 2=Nhân sự, 3=SIEM (Admin)
+    var activeTab by remember { mutableIntStateOf(0) } // Chỉ số trong visibleTabs (Events, Analytics, ...)
     var isLoading by remember { mutableStateOf(true) }
     var dashboard by remember { mutableStateOf(OrganizerDashboardData()) }
+    var analytics by remember { mutableStateOf(OrganizerRevenueAnalyticsData()) }
+    var analyticsLoading by remember { mutableStateOf(false) }
+    var selectedAnalyticsYear by remember {
+        mutableIntStateOf(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR))
+    }
+    var selectedAnalyticsMonth by remember { mutableStateOf<Int?>(null) }
+    var selectedAnalyticsLocation by remember { mutableStateOf<String?>(null) }
+    var analyticsJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var auditLogs by remember { mutableStateOf<List<SecurityAuditLogItem>>(emptyList()) }
     var reconciliation by remember { mutableStateOf(ReconciliationReportData()) }
     var accountsData by remember { mutableStateOf(AccountsListData()) }
@@ -107,8 +124,35 @@ fun OrganizerDashboardScreen(
     var showEventRevenueSheet by remember { mutableStateOf(false) }
     var showLogoutConfirmation by remember { mutableStateOf(false) }
 
+    fun loadAnalytics(
+        year: Int = selectedAnalyticsYear,
+        month: Int? = selectedAnalyticsMonth,
+        location: String? = selectedAnalyticsLocation
+    ) {
+        analyticsJob?.cancel()
+        analyticsLoading = true
+        analyticsJob = scope.launch {
+            try {
+                val res = ApiClient.getService(context).getOrganizerRevenueAnalytics(
+                    year = year,
+                    month = month,
+                    location = location
+                )
+                if (res.isSuccessful && res.body()?.success == true && res.body()?.data != null) {
+                    analytics = res.body()!!.data!!
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Toast.makeText(context, "Lỗi tải thống kê doanh thu: ${e.message}", Toast.LENGTH_SHORT).show()
+            } finally {
+                analyticsLoading = false
+            }
+        }
+    }
+
     fun loadAll() {
         isLoading = true
+        loadAnalytics()
         scope.launch {
             try {
                 val api = ApiClient.getService(context)
@@ -145,20 +189,21 @@ fun OrganizerDashboardScreen(
 
     val alertBadgeCount = dashboard.summary.securityAlerts
     val reconDiscrepancyBadge = reconciliation.summary.discrepancyCount
-    val orgTabs = remember(alertBadgeCount, reconDiscrepancyBadge, isAdmin) {
+    val visibleTabs = remember(isAdmin) {
         if (isAdmin) {
-            listOf(
-                NavTabItem("Sự kiện", Icons.Default.Event),
-                NavTabItem("Đối soát", Icons.Default.AccountBalanceWallet, badgeCount = reconDiscrepancyBadge),
-                NavTabItem("Nhân sự", Icons.Default.SupervisorAccount),
-                NavTabItem("SIEM", Icons.Default.Shield, badgeCount = alertBadgeCount)
-            )
+            listOf(OrgPortalTab.EVENTS, OrgPortalTab.ANALYTICS, OrgPortalTab.RECON, OrgPortalTab.STAFF, OrgPortalTab.SIEM)
         } else {
-            listOf(
-                NavTabItem("Sự kiện", Icons.Default.Event),
-                NavTabItem("Vé", Icons.Default.ConfirmationNumber),
-                NavTabItem("Nhân sự", Icons.Default.SupervisorAccount)
-            )
+            listOf(OrgPortalTab.EVENTS, OrgPortalTab.ANALYTICS, OrgPortalTab.TICKETS, OrgPortalTab.STAFF)
+        }
+    }
+    val orgTabs = remember(visibleTabs, alertBadgeCount, reconDiscrepancyBadge) {
+        visibleTabs.map { tab ->
+            val badge = when (tab) {
+                OrgPortalTab.RECON -> reconDiscrepancyBadge
+                OrgPortalTab.SIEM -> alertBadgeCount
+                else -> 0
+            }
+            NavTabItem(tab.label, tab.icon, badgeCount = badge)
         }
     }
 
@@ -288,9 +333,9 @@ fun OrganizerDashboardScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        when (tab) {
-                            // ================= TAB 0: TỔNG QUAN & ĐIỀU HÀNH SỰ KIỆN =================
-                            0 -> {
+                        when (visibleTabs.getOrElse(tab) { OrgPortalTab.EVENTS }) {
+                            // ================= TAB SỰ KIỆN: TỔNG QUAN & ĐIỀU HÀNH SỰ KIỆN =================
+                            OrgPortalTab.EVENTS -> {
                                 val s = dashboard.summary
                                 val checkInPct = if (s.totalIssued > 0) {
                                     ((s.checkedInTickets.toFloat() / s.totalIssued.toFloat()) * 100f).toInt().coerceIn(0, 100)
@@ -465,7 +510,7 @@ fun OrganizerDashboardScreen(
                                             icon = Icons.Default.Security,
                                             accent = DangerFg,
                                             bg = DangerBg,
-                                            onClick = { activeTab = 3 },
+                                            onClick = { activeTab = visibleTabs.indexOf(OrgPortalTab.SIEM).coerceAtLeast(0) },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -475,6 +520,22 @@ fun OrganizerDashboardScreen(
                                     days = dashboard.dailyRevenue,
                                     accent = roleAccent
                                 )
+
+                                OutlinedButton(
+                                    onClick = { activeTab = visibleTabs.indexOf(OrgPortalTab.ANALYTICS).coerceAtLeast(0) },
+                                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, roleAccent.copy(alpha = 0.35f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = roleAccent)
+                                ) {
+                                    Icon(Icons.Default.BarChart, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Mở thống kê doanh thu theo tháng, năm & từng sân",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -627,8 +688,37 @@ fun OrganizerDashboardScreen(
                                 }
                             }
 
-                            // ================= TAB 1: ĐỐI SOÁT 3 BÊN & KIỂM SOÁT THU HỒI VÉ =================
-                            1 -> {
+                            // ================= TAB THỐNG KÊ: DOANH THU THÁNG, NĂM & TỪNG SÂN =================
+                            OrgPortalTab.ANALYTICS -> {
+                                OrganizerRevenueAnalyticsTab(
+                                    analytics = analytics,
+                                    isLoading = analyticsLoading,
+                                    selectedYear = selectedAnalyticsYear,
+                                    selectedMonth = selectedAnalyticsMonth,
+                                    selectedLocation = selectedAnalyticsLocation,
+                                    isAdmin = isAdmin,
+                                    accent = roleAccent,
+                                    onSelectPeriod = { yr, m ->
+                                        selectedAnalyticsYear = yr
+                                        selectedAnalyticsMonth = m
+                                        loadAnalytics(year = yr, month = m)
+                                    },
+                                    onSelectLocation = { loc ->
+                                        selectedAnalyticsLocation = loc
+                                        loadAnalytics(location = loc)
+                                    },
+                                    onResetFilters = {
+                                        val fallbackYear = analytics.currentYear
+                                        selectedAnalyticsYear = fallbackYear
+                                        selectedAnalyticsMonth = null
+                                        selectedAnalyticsLocation = null
+                                        loadAnalytics(year = fallbackYear, month = null, location = null)
+                                    }
+                                )
+                            }
+
+                            // ================= TAB ĐỐI SOÁT 3 BÊN & KIỂM SOÁT THU HỒI VÉ =================
+                            OrgPortalTab.RECON, OrgPortalTab.TICKETS -> {
                                 // Admin có thể chuyển giữa đối soát và kiểm soát vé.
                                 if (isAdmin) Row(
                                     modifier = Modifier
@@ -1009,8 +1099,8 @@ fun OrganizerDashboardScreen(
                                 }
                             }
 
-                            // ================= TAB 2: QUẢN LÝ TÀI KHOẢN KHÁN GIẢ & NHÂN VIÊN SOÁT VÉ =================
-                            2 -> {
+                            // ================= TAB NHÂN SỰ: QUẢN LÝ TÀI KHOẢN KHÁN GIẢ & NHÂN VIÊN SOÁT VÉ =================
+                            OrgPortalTab.STAFF -> {
                                 SemanticAlertBanner(
                                     type = AlertType.INFO,
                                     title = "Quản lý nhân viên và khán giả",
@@ -1188,8 +1278,8 @@ fun OrganizerDashboardScreen(
                                 }
                             }
 
-                            // ================= TAB 3: TRUNG TÂM GIÁM SÁT AN NINH (SIEM & ADMIN POSTURE) =================
-                            3 -> {
+                            // ================= TAB SIEM: TRUNG TÂM GIÁM SÁT AN NINH (ADMIN POSTURE) =================
+                            OrgPortalTab.SIEM -> {
                                 if (isAdmin) {
                                     CryptoTerminalBox(
                                         title = "Admin Root Security Posture · Zero-Trust",
@@ -1489,6 +1579,19 @@ fun OrganizerDashboardScreen(
                     fontSize = 12.sp,
                     color = TextMuted
                 )
+                Button(
+                    onClick = {
+                        showEventRevenueSheet = false
+                        activeTab = visibleTabs.indexOf(OrgPortalTab.ANALYTICS).coerceAtLeast(0)
+                    },
+                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = roleAccent)
+                ) {
+                    Icon(Icons.Default.BarChart, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Xem biểu đồ theo tháng, năm & từng sân", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
                 if (dashboard.eventRevenue.isEmpty()) {
                     Text(
                         text = "Chưa có sự kiện để hiển thị doanh thu.",

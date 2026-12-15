@@ -453,6 +453,104 @@ data class OrganizerDashboardData(
     @SerializedName("recentTickets") val recentTickets: List<OrganizerTicketItem> = emptyList()
 )
 
+data class YearlyRevenuePoint(
+    @SerializedName("year") val year: Int = 0,
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0,
+    @SerializedName("avgOrderValue") val avgOrderValue: Double = 0.0
+)
+
+data class MonthlyRevenuePoint(
+    @SerializedName("month") val month: Int = 0,
+    @SerializedName("label") val label: String = "",
+    @SerializedName("year") val year: Int = 0,
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0,
+    @SerializedName("avgOrderValue") val avgOrderValue: Double = 0.0
+)
+
+data class DailyRevenuePoint(
+    @SerializedName("day") val day: String = "",
+    @SerializedName("dayOfMonth") val dayOfMonth: Int = 0,
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0
+)
+
+data class BestVenueSummary(
+    @SerializedName("location") val location: String = "",
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0
+)
+
+data class BestEventSummary(
+    @SerializedName("eventId") val eventId: String = "",
+    @SerializedName("title") val title: String = "",
+    @SerializedName("location") val location: String = "",
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0
+)
+
+data class RevenueOverview(
+    @SerializedName("totalRevenue") val totalRevenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0,
+    @SerializedName("ticketsSold") val ticketsSold: Int = 0,
+    @SerializedName("avgOrderValue") val avgOrderValue: Double = 0.0,
+    @SerializedName("allTimeRevenue") val allTimeRevenue: Double = 0.0,
+    @SerializedName("allTimeOrders") val allTimeOrders: Int = 0,
+    @SerializedName("previousPeriodRevenue") val previousPeriodRevenue: Double = 0.0,
+    @SerializedName("previousPeriodOrders") val previousPeriodOrders: Int = 0,
+    @SerializedName("growthPercent") val growthPercent: Double? = null,
+    @SerializedName("bestVenue") val bestVenue: BestVenueSummary? = null,
+    @SerializedName("bestEvent") val bestEvent: BestEventSummary? = null
+)
+
+data class VenueRevenueItem(
+    @SerializedName("location") val location: String = "",
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0,
+    @SerializedName("eventCount") val eventCount: Int = 0,
+    @SerializedName("sharePercent") val sharePercent: Double = 0.0,
+    @SerializedName("avgOrderValue") val avgOrderValue: Double = 0.0,
+    @SerializedName("monthlyBreakdown") val monthlyBreakdown: List<MonthlyRevenuePoint> = emptyList(),
+    @SerializedName("yearlyBreakdown") val yearlyBreakdown: List<YearlyRevenuePoint> = emptyList()
+)
+
+data class DetailedEventRevenueItem(
+    @SerializedName("eventId") val eventId: String = "",
+    @SerializedName("title") val title: String = "",
+    @SerializedName("location") val location: String = "",
+    @SerializedName("status") val status: String = "UPCOMING",
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0,
+    @SerializedName("sharePercent") val sharePercent: Double = 0.0,
+    @SerializedName("avgOrderValue") val avgOrderValue: Double = 0.0,
+    @SerializedName("monthlyBreakdown") val monthlyBreakdown: List<MonthlyRevenuePoint> = emptyList(),
+    @SerializedName("yearlyBreakdown") val yearlyBreakdown: List<YearlyRevenuePoint> = emptyList()
+)
+
+data class ZoneRevenueItem(
+    @SerializedName("zone") val zone: String = "",
+    @SerializedName("revenue") val revenue: Double = 0.0,
+    @SerializedName("paidOrders") val paidOrders: Int = 0,
+    @SerializedName("sharePercent") val sharePercent: Double = 0.0
+)
+
+data class OrganizerRevenueAnalyticsData(
+    @SerializedName("selectedYear") val selectedYear: Int = 2026,
+    @SerializedName("selectedMonth") val selectedMonth: Int? = null,
+    @SerializedName("selectedLocation") val selectedLocation: String? = null,
+    @SerializedName("currentYear") val currentYear: Int = 2026,
+    @SerializedName("currentMonth") val currentMonth: Int = 12,
+    @SerializedName("availableYears") val availableYears: List<Int> = emptyList(),
+    @SerializedName("overview") val overview: RevenueOverview = RevenueOverview(),
+    @SerializedName("yearlyRevenue") val yearlyRevenue: List<YearlyRevenuePoint> = emptyList(),
+    @SerializedName("monthlyRevenue") val monthlyRevenue: List<MonthlyRevenuePoint> = emptyList(),
+    @SerializedName("dailyRevenue") val dailyRevenue: List<DailyRevenuePoint> = emptyList(),
+    @SerializedName("venueRevenue") val venueRevenue: List<VenueRevenueItem> = emptyList(),
+    @SerializedName("eventRevenue") val eventRevenue: List<DetailedEventRevenueItem> = emptyList(),
+    @SerializedName("zoneRevenue") val zoneRevenue: List<ZoneRevenueItem> = emptyList()
+)
+
 data class SecurityAuditLogItem(
     @SerializedName("id") val id: String = "",
     @SerializedName("action") val action: String = "",

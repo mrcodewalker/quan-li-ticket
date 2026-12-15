@@ -176,6 +176,14 @@ interface TicketApiService {
     @GET("api/events/organizer/dashboard")
     suspend fun getOrganizerDashboard(): Response<ApiResponse<OrganizerDashboardData>>
 
+    @SecurityAction("organizer_revenue_analytics_read")
+    @GET("api/events/organizer/revenue-analytics")
+    suspend fun getOrganizerRevenueAnalytics(
+        @Query("year") year: Int? = null,
+        @Query("month") month: Int? = null,
+        @Query("location") location: String? = null
+    ): Response<ApiResponse<OrganizerRevenueAnalyticsData>>
+
     @SecurityAction("audit_logs_read")
     @GET("api/events/organizer/audit-logs")
     suspend fun getSecurityAuditLogs(): Response<ApiResponse<List<SecurityAuditLogItem>>>
